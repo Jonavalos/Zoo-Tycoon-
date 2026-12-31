@@ -1,20 +1,36 @@
--- Pure progression rules: no instances, no saving. Units are lists of rarity tiers.
+-- Pure game rules: no instances, no saving. Animals are known by name.
 local Config = require(game:GetService("ReplicatedStorage").Shared.Config)
-local Rules = {}
+local Rules = { animals = {} }
+for _, animal in Config.Animals do Rules.animals[animal.name] = animal end
 
-function Rules.price(base, owned)
-	return math.floor(base * Config.PriceGrowth ^ math.max(owned - 1, 0))
+-- seconds between berries, and coins per berry
+function Rules.dropSeconds(name)
+	local animal = Rules.animals[name]
+	return Config.Rarities[animal.rarity].seconds * animal.dropTime
 end
 
-function Rules.multiplier(combines)
-	return 1 + combines * Config.CombineBonus
+function Rules.berryValue(name)
+	local animal = Rules.animals[name]
+	return math.max(1, math.floor(Config.Rarities[animal.rarity].value * animal.value + 0.5))
 end
 
-function Rules.combineCost(combines)
-	return math.floor(Config.CombineCost * Config.CombineGrowth ^ combines)
+function Rules.income(name)
+	return Rules.berryValue(name) / Rules.dropSeconds(name)
 end
 
--- roll: 0 to 100
+function Rules.price(name)
+	return Config.Rarities[Rules.animals[name].rarity].price
+end
+
+function Rules.ofRarity(tier)
+	local names = {}
+	for _, animal in Config.Animals do
+		if animal.rarity == tier then table.insert(names, animal.name) end
+	end
+	return names
+end
+
+-- roll: 0 to 100. Returns a rarity.
 function Rules.hatch(roll)
 	local total = 0
 	for tier, rarity in Config.Rarities do
@@ -24,40 +40,45 @@ function Rules.hatch(roll)
 	return 1
 end
 
--- lowest tier with enough identical units, or nil. The top tier never merges.
-function Rules.mergeable(units)
-	local counts = {}
-	for _, tier in units do counts[tier] = (counts[tier] or 0) + 1 end
-	for tier = 1, #Config.Rarities - 1 do
-		if (counts[tier] or 0) >= Config.MergeCount then return tier end
+-- Shop stock of a period: name -> amount for each player. The period is the
+-- random seed, so every server shows the same animals.
+function Rules.stock(period)
+	local rng, stock, commons = Random.new(period), {}, false
+	for _, animal in Config.Animals do
+		local rarity = Config.Rarities[animal.rarity]
+		-- always roll both numbers, so one animal does not change the next
+		local roll, amount = rng:NextNumber(0, 100), rng:NextInteger(1, rarity.most)
+		if roll < rarity.stock then
+			stock[animal.name] = amount
+			commons = commons or animal.rarity == 1
+		end
 	end
-	return nil
+	if not commons then -- new players must always find something
+		local names = Rules.ofRarity(1)
+		stock[names[rng:NextInteger(1, #names)]] = Config.Rarities[1].most
+	end
+	return stock
 end
 
-function Rules.merge(units, tier)
-	local result, removed = {}, 0
-	for _, t in units do
-		if t == tier and removed < Config.MergeCount then removed += 1 else table.insert(result, t) end
+-- Where a new animal goes, given the names already owned. Returns "added";
+-- "swapped" and the position of the weakest animal of a full habitat; or "full".
+function Rules.place(names, name)
+	local count, weakest = 0, nil
+	for i, other in names do
+		if Rules.animals[other].habitat == Rules.animals[name].habitat then
+			count += 1
+			if not weakest or Rules.income(other) < Rules.income(names[weakest]) then weakest = i end
+		end
 	end
-	table.insert(result, tier + 1)
-	return result
+	if count < Config.MaxPerHabitat then return "added" end
+	if Rules.income(name) > Rules.income(names[weakest]) then return "swapped", weakest end
+	return "full"
 end
 
--- Adds a unit. In a full habitat it completes a merge if it can; otherwise the
--- weakest unit leaves, so six different units never block the player.
--- Returns the new list, the outcome (added, merged, swapped, discarded) and the tier merged or removed.
-function Rules.add(units, tier)
-	local result = table.clone(units)
-	table.insert(result, tier)
-	if #result <= Config.MaxUnits then return result, "added" end
-	local triple = Rules.mergeable(result)
-	if triple then return Rules.merge(result, triple), "merged", triple end
-	local weakest = #result
-	for i, t in result do
-		if t < result[weakest] then weakest = i end
-	end
-	local removed = table.remove(result, weakest)
-	return result, if weakest == #units + 1 then "discarded" else "swapped", removed
+-- Saves up to version 3 stored Aggys as rarity numbers: each becomes an animal of that rarity.
+function Rules.fromSave(saved)
+	if type(saved) == "number" then return Rules.ofRarity(math.clamp(saved, 1, #Config.Rarities))[1] end
+	return Rules.animals[saved] and saved
 end
 
 return Rules
