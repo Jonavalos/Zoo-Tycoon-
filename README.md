@@ -39,7 +39,7 @@ Reglas:
 - [x] Mascota elegida (opción 4)
 - [x] Fase 1: isla rectangular, 6 hábitats, spawn, Egg Store, círculo de venta, Explorer Shop
 - [x] Fase 2: hábitat, bayas, venta, compras, huevos y guardado, probados en Studio con un jugador. Falta probar con varios jugadores.
-- [ ] Fase 3: seis rarezas (Common a Ultra Special), fusión de 3 iguales, Combine para multiplicador permanente
+- [x] Fase 3: seis rarezas (Common a Ultra Special), fusión de 3 iguales, Combine para multiplicador permanente, probados en Studio con un jugador. Falta probar con varios jugadores y ajustar el ritmo jugando.
 - [ ] Visuales: Aggy en GLB con colores horneados, 6 niveles de rareza con materiales, accesorios y partículas
 - [ ] Arte y sonido: icono 1:1, miniatura 16:9, 5 skins de tienda diaria (Adventurer, Mist, Fire, Ice, Space), sonidos
 - [ ] Monetización: passes (2x Cash, Auto-Collect), productos (Coin Packs, Luck Boost, Skip Rebirth), MarketplaceService

@@ -2,7 +2,11 @@ local Players = game:GetService("Players")
 local DataStoreService = game:GetService("DataStoreService")
 local RS = game:GetService("ReplicatedStorage")
 local Config = require(RS.Shared.Config)
+local Rules = require(script.Parent.Rules)
+local Saves = require(script.Parent.Saves)
 local Notify = RS.Shared.Notify
+-- what the client can ask for: "merge" or "combine"
+local Action = Instance.new("RemoteEvent") Action.Name = "Action" Action.Parent = RS.Shared
 local World = workspace:WaitForChild("World")
 local Plots, Hub = World.Plots, World.Hub
 local sellPos = Hub.SellRing.SellZone.Position
@@ -10,13 +14,12 @@ local drops = Instance.new("Folder") drops.Name = "Drops" drops.Parent = workspa
 
 local ok, store = pcall(DataStoreService.GetDataStore, DataStoreService, Config.DataStoreName)
 if not ok then store = nil end
+local saves = Saves.new(store)
 local sessions = {}
+local joining = {}
+local pending = 0      -- loads and final saves still running
+local closing = false
 local rng = Random.new()
-local bodyColors = { [1] = Color3.fromRGB(60, 200, 185), [2] = Color3.fromRGB(70, 150, 235), [3] = Color3.fromRGB(255, 190, 50) }
-
-local function price(base, session)
-	return math.floor(base * Config.PriceGrowth ^ math.max(#session.units - 1, 0))
-end
 
 local function publish(player)
 	local s = sessions[player]
@@ -24,17 +27,22 @@ local function publish(player)
 	player:SetAttribute("Coins", s.coins)
 	player:SetAttribute("Carry", s.carryCount)
 	player:SetAttribute("Units", #s.units)
-	player:SetAttribute("EggPrice", price(Config.EggPrice, s))
-	player:SetAttribute("UnitPrice", price(Config.UnitPrice, s))
+	player:SetAttribute("EggPrice", Rules.price(Config.EggPrice, #s.units))
+	player:SetAttribute("UnitPrice", Rules.price(Config.UnitPrice, #s.units))
+	player:SetAttribute("MergeTier", Rules.mergeable(s.units) or 0)
+	player:SetAttribute("Multiplier", Rules.multiplier(s.combines))
+	player:SetAttribute("NextMultiplier", Rules.multiplier(s.combines + 1))
+	player:SetAttribute("CombineCost", Rules.combineCost(s.combines))
 end
 
 -- placeholder unit until the Aggy mesh arrives in the visuals step
-local function buildUnit(plot, index, value)
+local function buildUnit(plot, index, tier)
+	local rarity = Config.Rarities[tier]
 	local slot = plot.UnitSlots["Slot" .. index]
 	local front = plot.Floor.CFrame.LookVector
 	local base = CFrame.lookAt(slot.Position, slot.Position + front)
 	local model = Instance.new("Model") model.Name = "Unit" .. index
-	model:SetAttribute("Value", value)
+	model:SetAttribute("Tier", tier)
 	local function blob(name, size, offset, color)
 		local p = Instance.new("Part") p.Name = name p.Size = size p.CFrame = base * offset p.Color = color
 		p.Anchored = true p.CanCollide = false p.Material = Enum.Material.SmoothPlastic
@@ -42,7 +50,7 @@ local function buildUnit(plot, index, value)
 		p.Parent = model
 		return p
 	end
-	local body = bodyColors[value] or bodyColors[1]
+	local body = rarity.color
 	model.PrimaryPart = blob("Body", Vector3.new(4, 4.6, 4), CFrame.new(0, 2.6, 0), body)
 	blob("Belly", Vector3.new(2.8, 2.8, 1), CFrame.new(0, 2, -1.7), Color3.fromRGB(255, 210, 170))
 	blob("Snout", Vector3.new(2.6, 1.4, 1.8), CFrame.new(0, 3.4, -2), body)
@@ -51,14 +59,26 @@ local function buildUnit(plot, index, value)
 		blob("Foot", Vector3.new(1.4, 0.8, 1.8), CFrame.new(side * 1.1, 0.4, -0.4), body)
 	end
 	blob("Tail", Vector3.new(1.6, 1.6, 3), CFrame.new(0, 1.2, 2.4), body)
+	local tag = Instance.new("BillboardGui") tag.Name = "Rarity" tag.Size = UDim2.fromScale(6, 1.2)
+	tag.StudsOffset = Vector3.new(0, 3.6, 0) tag.MaxDistance = 70 tag.Parent = model.PrimaryPart
+	local text = Instance.new("TextLabel") text.Size = UDim2.fromScale(1, 1) text.BackgroundTransparency = 1
+	text.Text = rarity.name text.TextColor3 = rarity.color text.TextStrokeTransparency = 0.3
+	text.Font = Enum.Font.FredokaOne text.TextScaled = true text.Parent = tag
 	model.Parent = plot.Units
 end
 
-local function addUnit(player, value)
+local function setUnits(player, units)
 	local s = sessions[player]
-	table.insert(s.units, value)
-	buildUnit(s.plot, #s.units, value)
+	s.units = units
+	s.plot.Units:ClearAllChildren()
+	for i, tier in units do buildUnit(s.plot, i, tier) end
 	publish(player)
+end
+
+local function clearDrops(player)
+	for _, d in drops:GetChildren() do
+		if d:GetAttribute("OwnerId") == player.UserId then d:Destroy() end
+	end
 end
 
 local function setSign(plot, text)
@@ -72,96 +92,141 @@ local function freePlot()
 	end
 end
 
-local function load(player)
-	if not store then return nil, false end
-	for attempt = 1, 3 do
-		local success, data = pcall(store.GetAsync, store, "User_" .. player.UserId)
-		if success then return data, true end
-		warn("Load failed (attempt " .. attempt .. "): " .. tostring(data))
-		task.wait(attempt)
-	end
-	return nil, false
+local saveOffMessages = {
+	locked = "Your progress is still open on another server. Saving is off: rejoin in a few minutes",
+	lost = "Your progress was opened on another server. Saving is off: please rejoin",
+}
+local function notifySaveOff(player, status)
+	Notify:FireClient(player, saveOffMessages[status] or "Saving is off for this session")
 end
 
-local function save(player)
-	local s = sessions[player]
-	-- never overwrite saved progress if it could not be loaded
-	if not s or not s.canSave then return end
-	local data = { version = 1, coins = s.coins, units = table.clone(s.units), carryCount = s.carryCount, carryValue = s.carryValue }
-	local success, err = pcall(store.UpdateAsync, store, "User_" .. player.UserId, function()
-		return data, { player.UserId }
+local function snapshot(s)
+	return {
+		version = 2, coins = s.coins, units = table.clone(s.units), combines = s.combines,
+		carryCount = s.carryCount, carryValue = s.carryValue,
+	}
+end
+
+local function autosave(player, s)
+	if s.save.status ~= "ready" then return end
+	saves:save(s.save, function() return snapshot(s) end)
+	if s.save.status == "lost" and sessions[player] == s then notifySaveOff(player, "lost") end
+end
+
+local function startSession(player)
+	local function stillHere() return player.Parent ~= nil and not closing end
+	local data, saveSession = saves:load(player.UserId, stillHere, function()
+		Notify:FireClient(player, "Finishing your last save...")
 	end)
-	if not success then warn("Save failed: " .. tostring(err)) end
-end
-
-local function onJoin(player)
-	if sessions[player] then return end
-	local data, canSave = load(player)
-	if not player.Parent or sessions[player] then return end
-	local plot = freePlot()
+	local plot = stillHere() and freePlot()
 	if not plot then
-		Notify:FireClient(player, "All habitats are taken on this server")
+		saves:save(saveSession, nil, true) -- free the lock, keep the stored progress
+		if stillHere() then Notify:FireClient(player, "All habitats are taken on this server") end
 		return
 	end
 	plot:SetAttribute("OwnerId", player.UserId)
 	local folder = Instance.new("Folder") folder.Name = "Units" folder.Parent = plot
 	local s = {
-		plot = plot, canSave = canSave, units = {}, nextDrop = os.clock() + Config.DropInterval,
+		plot = plot, save = saveSession, units = {}, nextDrop = os.clock() + Config.DropInterval,
 		coins = data and data.coins or Config.StartCoins,
+		combines = data and data.combines or 0,
 		carryCount = data and data.carryCount or 0,
 		carryValue = data and data.carryValue or 0,
 	}
 	sessions[player] = s
 	player:SetAttribute("Habitat", plot:GetAttribute("Theme"))
 	setSign(plot, player.DisplayName .. "'s " .. plot:GetAttribute("Theme"))
-	local saved = data and data.units or { Config.ShopUnitValue }
+	-- version 1 stored coins per drop (1 to 3), which read as the first three rarities
+	local saved, units = data and data.units or { Config.ShopTier }, {}
 	for i = 1, math.min(#saved, Config.MaxUnits) do
-		addUnit(player, saved[i])
+		units[i] = math.clamp(saved[i], 1, #Config.Rarities)
 	end
-	publish(player)
-	if not canSave then
-		Notify:FireClient(player, "Saving is off for this session")
-	end
+	setUnits(player, units)
+	if saveSession.status ~= "ready" then notifySaveOff(player, saveSession.status) end
+end
+
+local function onJoin(player)
+	if sessions[player] or joining[player] then return end
+	joining[player] = true
+	pending += 1
+	local success, err = pcall(startSession, player)
+	pending -= 1
+	joining[player] = nil
+	if not success then warn("Join failed: " .. tostring(err)) end
 end
 
 local function onLeave(player)
 	local s = sessions[player]
 	if not s then return end
-	save(player)
+	-- free the habitat first: the final save can take a while
 	sessions[player] = nil
 	s.plot.Units:Destroy()
-	for _, d in drops:GetChildren() do
-		if d:GetAttribute("OwnerId") == player.UserId then d:Destroy() end
-	end
+	clearDrops(player)
 	setSign(s.plot, s.plot:GetAttribute("Theme") .. " Habitat")
 	s.plot:SetAttribute("OwnerId", nil)
+	pending += 1
+	saves:save(s.save, function() return snapshot(s) end, true)
+	pending -= 1
 end
 
 local function buy(player, kind)
 	local s = sessions[player]
 	if not s then return end
-	if #s.units >= Config.MaxUnits then
-		Notify:FireClient(player, "Your habitat is full (" .. Config.MaxUnits .. "/" .. Config.MaxUnits .. ")")
+	if #s.units >= Config.MaxUnits and Rules.mergeable(s.units) then
+		Notify:FireClient(player, "Your habitat is full: merge your matching Aggys first")
 		return
 	end
-	local cost = price(kind == "egg" and Config.EggPrice or Config.UnitPrice, s)
+	local cost = Rules.price(kind == "egg" and Config.EggPrice or Config.UnitPrice, #s.units)
 	if s.coins < cost then
 		Notify:FireClient(player, "You need " .. (cost - s.coins) .. " more coins")
 		return
 	end
-	s.coins -= cost
-	local value = Config.ShopUnitValue
-	if kind == "egg" then
-		local roll, total = rng:NextNumber(0, 100), 0
-		for _, outcome in Config.EggOutcomes do
-			total += outcome.chance
-			value = outcome.value
-			if roll <= total then break end
-		end
+	local tier = if kind == "egg" then Rules.hatch(rng:NextNumber(0, 100)) else Config.ShopTier
+	local units, outcome, other = Rules.add(s.units, tier)
+	if outcome == "discarded" and kind ~= "egg" then
+		Notify:FireClient(player, "Your habitat is full of better Aggys")
+		return
 	end
-	addUnit(player, value)
-	Notify:FireClient(player, (kind == "egg" and "Your egg hatched" or "New Aggy") .. "! It earns " .. value .. " per drop")
+	s.coins -= cost
+	setUnits(player, units)
+	local message = (kind == "egg" and "Hatched: " or "New Aggy: ") .. Config.Rarities[tier].name .. "!"
+	if outcome == "merged" then
+		message ..= " Merged into " .. Config.Rarities[other + 1].name
+	elseif outcome == "swapped" then
+		message ..= " It replaced your " .. Config.Rarities[other].name
+	elseif outcome == "discarded" then
+		message ..= " Your habitat is full of better Aggys"
+	end
+	Notify:FireClient(player, message)
 end
+
+local function merge(player)
+	local s = sessions[player]
+	local tier = s and Rules.mergeable(s.units)
+	if not tier then return end
+	setUnits(player, Rules.merge(s.units, tier))
+	Notify:FireClient(player, "Merged into " .. Config.Rarities[tier + 1].name .. "!")
+end
+
+local function combine(player)
+	local s = sessions[player]
+	if not s then return end
+	local cost = Rules.combineCost(s.combines)
+	if s.coins < cost then
+		Notify:FireClient(player, "Combine needs " .. (cost - s.coins) .. " more coins")
+		return
+	end
+	s.combines += 1
+	s.coins, s.carryCount, s.carryValue = Config.StartCoins, 0, 0
+	clearDrops(player)
+	setUnits(player, { Config.ShopTier }) -- always leave a starter unit
+	Notify:FireClient(player, "Combined! Every sale now pays x" .. Rules.multiplier(s.combines))
+	autosave(player, s)
+end
+
+Action.OnServerEvent:Connect(function(player, action)
+	if action == "merge" then merge(player) elseif action == "combine" then combine(player) end
+end)
 
 local function addPrompt(part, objectText, kind)
 	local p = part:FindFirstChildOfClass("ProximityPrompt") or Instance.new("ProximityPrompt")
@@ -177,11 +242,8 @@ Players.PlayerAdded:Connect(onJoin)
 Players.PlayerRemoving:Connect(onLeave)
 for _, player in Players:GetPlayers() do task.spawn(onJoin, player) end
 game:BindToClose(function()
-	local pending = 0
-	for player in sessions do
-		pending += 1
-		task.spawn(function() save(player) pending -= 1 end)
-	end
+	closing = true
+	for player in table.clone(sessions) do task.spawn(onLeave, player) end
 	while pending > 0 do task.wait() end
 end)
 
@@ -193,12 +255,13 @@ local function makeDrop(player, s, index)
 	if count >= Config.MaxDropsPerPlot then return end
 	local unit = s.plot.Units:FindFirstChild("Unit" .. index)
 	if not unit then return end
+	local rarity = Config.Rarities[s.units[index]]
 	local pos = unit.PrimaryPart.CFrame * CFrame.new(rng:NextNumber(-3, 3), -1.6, rng:NextNumber(-5.5, -3.5))
 	local d = Instance.new("Part") d.Name = "Berry" d.Shape = Enum.PartType.Ball d.Size = Vector3.one * 1.4
 	d.Position = pos.Position d.Anchored = true d.CanCollide = false d.Material = Enum.Material.Neon
-	d.Color = bodyColors[s.units[index]] or bodyColors[1]
+	d.Color = rarity.color
 	d:SetAttribute("OwnerId", player.UserId)
-	d:SetAttribute("Value", s.units[index])
+	d:SetAttribute("Value", rarity.value)
 	d.Parent = drops
 end
 
@@ -226,8 +289,9 @@ while true do
 			end
 		end
 		if s.carryCount > 0 and flat(sellPos, root.Position) <= Config.SellRadius then
-			s.coins += s.carryValue
-			Notify:FireClient(player, "Sold " .. s.carryCount .. " berries for " .. s.carryValue .. " coins")
+			local earned = math.floor(s.carryValue * Rules.multiplier(s.combines))
+			s.coins += earned
+			Notify:FireClient(player, "Sold " .. s.carryCount .. " berries for " .. earned .. " coins")
 			s.carryCount, s.carryValue = 0, 0
 			changed = true
 		end
@@ -235,6 +299,6 @@ while true do
 	end
 	if os.clock() - lastSave >= Config.AutosaveSeconds then
 		lastSave = os.clock()
-		for player in sessions do task.spawn(save, player) end
+		for player, s in sessions do task.spawn(autosave, player, s) end
 	end
 end
