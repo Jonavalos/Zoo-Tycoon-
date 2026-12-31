@@ -3,11 +3,8 @@
 Simulador de colección protagonizado por **Aggy**, un caimán bebé (diseño turquesa tipo juguete de vinilo).
 
 ## Qué hay en este repositorio
-`src/` contiene los tres scripts del juego. **El mapa (`Workspace.World`) no está aquí:** vive en el lugar de Roblox. Guárdalo como `.rbxl` (File > Save to File) y súbelo a este repositorio.
-
-Los scripts no se sincronizan solos con Roblox. Además de ellos, el juego necesita:
-- el mapa `Workspace.World`
-- un `RemoteEvent` llamado `Notify` en `ReplicatedStorage.Shared`
+- `SanctuaryCreator.rbxl`: el lugar completo (mapa, tiendas, scripts y RemoteEvent). Ábrelo en Roblox Studio y publícalo con **File > Publish to Roblox As...** en la experiencia que quieras reemplazar (guarda antes una copia de esa experiencia).
+- `src/`: copia legible de los tres scripts. No se sincroniza sola con Roblox.
 
 ## Configuración de la experiencia
 - Game Settings > Security > Enable Studio Access to API Services
