@@ -22,6 +22,9 @@ Config.SellRefund = 0.5
 Config.AidBelow = 300
 Config.AidPerSecond = 2
 
+Config.SlotCount = 3 -- partidas por jugador
+Config.AutosaveSeconds = 60
+
 Config.PlotSize = 160
 Config.PlotCount = 8
 Config.PlotSpacing = 176

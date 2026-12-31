@@ -10,46 +10,20 @@ local Workspace = game:GetService("Workspace")
 local Config = require(ReplicatedStorage:WaitForChild("ZooShared"):WaitForChild("Config"))
 local Movers = require(script.Parent:WaitForChild("Movers"))
 local Placement = require(script.Parent:WaitForChild("Placement"))
+local Ui = require(script.Parent:WaitForChild("Ui"))
+local Menu = require(script.Parent:WaitForChild("Menu"))
 
 local player = Players.LocalPlayer
 local remote = ReplicatedStorage:WaitForChild("ZooAction") :: RemoteFunction
+local slotRemote = ReplicatedStorage:WaitForChild("ZooSlots") :: RemoteFunction
 
 Movers.start()
 
-local DARK = Color3.fromRGB(30, 41, 34)
-local GREEN = Color3.fromRGB(74, 140, 84)
-local RED = Color3.fromRGB(176, 72, 62)
-local CREAM = Color3.fromRGB(245, 240, 225)
-
-local function make(class: string, props: { [string]: any }, parent: Instance?): any
-	local instance = Instance.new(class) :: any
-	if instance:IsA("GuiObject") then
-		instance.BorderSizePixel = 0
-	end
-	if instance:IsA("TextLabel") or instance:IsA("TextButton") then
-		instance.Font = Enum.Font.GothamMedium
-		instance.TextSize = 16
-		instance.TextColor3 = CREAM
-	end
-	for key, value in props do
-		instance[key] = value
-	end
-	instance.Parent = parent
-	return instance
-end
-
-local function round(target: Instance, radius: number)
-	make("UICorner", { CornerRadius = UDim.new(0, radius) }, target)
-end
+local DARK, GREEN, RED = Ui.DARK, Ui.GREEN, Ui.RED
+local make, round, button = Ui.make, Ui.round, Ui.button
 
 local gui = make("ScreenGui", { Name = "ZooGui", ResetOnSpawn = false }, nil)
-local scale = make("UIScale", {}, gui)
-local function rescale()
-	local size = (Workspace.CurrentCamera :: Camera).ViewportSize
-	scale.Scale = math.clamp(math.min(size.X / 820, size.Y / 620), 0.55, 1.2)
-end
-rescale();
-(Workspace.CurrentCamera :: Camera):GetPropertyChangedSignal("ViewportSize"):Connect(rescale)
+Ui.autoScale(gui)
 
 -- Barra superior
 local top = make("TextLabel", {
@@ -117,13 +91,6 @@ local function request(...: any): boolean
 	end
 	notify(ok, message)
 	return ok
-end
-
-local function button(parent: Instance, text: string, size: UDim2, color: Color3, callback: () -> ()): any
-	local b = make("TextButton", { Text = text, Size = size, BackgroundColor3 = color, TextWrapped = true }, parent)
-	round(b, 8)
-	b.Activated:Connect(callback)
-	return b
 end
 
 -- Barra de construcción
@@ -292,6 +259,26 @@ end)
 sell.Name = "Sell"
 sell.LayoutOrder = 9
 
+-- Guarda y vuelve a la pantalla de partidas
+local exit = button(gui, "Partidas", UDim2.fromOffset(92, 38), DARK, function()
+	pcall(slotRemote.InvokeServer, slotRemote, "Exit")
+end)
+exit.Name = "Exit"
+exit.AnchorPoint = Vector2.new(0, 0.5)
+exit.Position = UDim2.new(0, 12, 0.4, 0)
+
+local function onPlaying()
+	local playing = player:GetAttribute("Playing") ~= 0
+	gui.Enabled = playing
+	if not playing then
+		Placement.stop()
+		closePanel()
+	end
+end
+player:GetAttributeChangedSignal("Playing"):Connect(onPlaying)
+onPlaying()
+task.spawn(Menu.start, slotRemote)
+
 local function myHabitats(): { Model }
 	local result: { Model } = {}
 	local world = Workspace:FindFirstChild("ZooWorld")
@@ -407,7 +394,7 @@ while true do
 			prompt.Enabled = true
 		end
 	end
-	top.Text = `💰 ${if money then money.Value else 0}    ❤️ {player:GetAttribute("ZooWelfare") or 0}%    🐾 {player:GetAttribute("ZooAnimals") or 0}    🚶 {player:GetAttribute("ZooVisitors") or 0}`
+	top.Text = `💰 ${if money then money.Value else 0}    ❤️ {player:GetAttribute("ZooWelfare") or 0}%    🐾 {player:GetAttribute("ZooAnimals") or 0}    🚶 {player:GetAttribute("ZooVisitors") or 0}{if player:GetAttribute("NotSaving") then "    ⚠️ Sin guardar" else ""}`
 	hint.Text = nextHint(habitats)
 	refreshPanel()
 	task.wait(0.2)

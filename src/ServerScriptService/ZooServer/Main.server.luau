@@ -9,6 +9,7 @@ local Config = require(ReplicatedStorage.ZooShared.Config)
 local Rules = require(ReplicatedStorage.ZooShared.Rules)
 local Builder = require(script.Parent.Builder)
 local Paths = require(script.Parent.Paths)
+local Saves = require(script.Parent.Saves)
 
 type Animal = {
 	species: Config.Species,
@@ -45,6 +46,15 @@ type Zoo = {
 	lastAction: number,
 	nextId: number,
 }
+-- Un jugador con parcela. Tiene zoo solo mientras juega una partida.
+type Session = {
+	player: Player,
+	plot: Plot,
+	money: IntValue,
+	save: Saves.Session,
+	slot: number?,
+	finished: boolean,
+}
 
 local world = Instance.new("Folder")
 world.Name = "ZooWorld"
@@ -54,8 +64,13 @@ local remote = Instance.new("RemoteFunction")
 remote.Name = "ZooAction"
 remote.Parent = ReplicatedStorage
 
+local slotRemote = Instance.new("RemoteFunction")
+slotRemote.Name = "ZooSlots"
+slotRemote.Parent = ReplicatedStorage
+
 local plots: { Plot } = {}
 local zoos: { [Player]: Zoo } = {}
+local sessions: { [Player]: Session } = {}
 
 Builder.road(world)
 local columns = Config.PlotCount / 2
@@ -292,22 +307,8 @@ local function charge(zoo: Zoo, cost: number): boolean
 	return true
 end
 
-local NO_MONEY = "No tienes suficiente dinero"
-local actions: { [string]: (Zoo, unknown, unknown, unknown) -> (boolean, string) } = {}
-
-function actions.PlaceHabitat(zoo, habitatId, x, z)
-	local def = Config.getHabitat(habitatId)
-	if not def or typeof(x) ~= "number" or typeof(z) ~= "number" then
-		return false, "Petición no válida"
-	end
-	local allowed, reason = Rules.canPlace(x, z, def.size, zoo.habitats :: any)
-	if not allowed then
-		return false, reason or "No se puede colocar ahí"
-	end
-	if not charge(zoo, def.cost) then
-		return false, NO_MONEY
-	end
-
+-- Lo usan tanto las compras como la carga de una partida
+local function addHabitat(zoo: Zoo, def: Config.Habitat, x: number, z: number): Habitat
 	local cframe = zoo.plot.cframe * CFrame.new(x, 0, z)
 	local model = Builder.habitat(def, cframe)
 	local habitat: Habitat = {
@@ -332,6 +333,43 @@ function actions.PlaceHabitat(zoo, habitatId, x, z)
 	model:SetAttribute("DisplayName", def.name)
 	publishHabitat(habitat)
 	model.Parent = zoo.folder
+	return habitat
+end
+
+local function addAnimal(habitat: Habitat, species: Config.Species, x: number, z: number, satiety: number, hydration: number)
+	local position = inHabitat(habitat, x, z)
+	local model = Builder.animal(species, position)
+	model:SetAttribute("Species", species.id)
+	table.insert(habitat.animals, {
+		species = species,
+		model = model,
+		position = position,
+		arriveAt = 0,
+		nextMove = os.clock() + 1,
+		satiety = satiety,
+		hydration = hydration,
+		welfare = 0,
+	})
+	publishHabitat(habitat)
+	model.Parent = habitat.model
+end
+
+local NO_MONEY = "No tienes suficiente dinero"
+local actions: { [string]: (Zoo, unknown, unknown, unknown) -> (boolean, string) } = {}
+
+function actions.PlaceHabitat(zoo, habitatId, x, z)
+	local def = Config.getHabitat(habitatId)
+	if not def or typeof(x) ~= "number" or typeof(z) ~= "number" then
+		return false, "Petición no válida"
+	end
+	local allowed, reason = Rules.canPlace(x, z, def.size, zoo.habitats :: any)
+	if not allowed then
+		return false, reason or "No se puede colocar ahí"
+	end
+	if not charge(zoo, def.cost) then
+		return false, NO_MONEY
+	end
+	local cframe = addHabitat(zoo, def, x, z).cframe
 
 	-- Nadie se queda encerrado dentro de la valla nueva
 	for _, player in Players:GetPlayers() do
@@ -358,21 +396,7 @@ function actions.BuyAnimal(zoo, habitatId, speciesId)
 	if not charge(zoo, species.cost) then
 		return false, NO_MONEY
 	end
-	local position = inHabitat(habitat, 0, 0)
-	local model = Builder.animal(species, position)
-	model:SetAttribute("Species", species.id)
-	table.insert(habitat.animals, {
-		species = species,
-		model = model,
-		position = position,
-		arriveAt = 0,
-		nextMove = os.clock() + 1,
-		satiety = 70,
-		hydration = 70,
-		welfare = 0,
-	})
-	publishHabitat(habitat)
-	model.Parent = habitat.model
+	addAnimal(habitat, species, 0, 0, 70, 70)
 	publishZoo(zoo)
 	return true, `{species.icon} {species.name} ha llegado a tu zoo`
 end
@@ -433,10 +457,186 @@ remote.OnServerInvoke = function(player: Player, name: unknown, a: unknown, b: u
 	return action(zoo, a, b, c)
 end
 
+-- Partidas -------------------------------------------------------------------
+
+local function snapshot(zoo: Zoo): Saves.Slot
+	local habitats: { Saves.SavedHabitat } = {}
+	for _, habitat in zoo.habitats do
+		local animals: { Saves.SavedAnimal } = {}
+		for _, animal in habitat.animals do
+			table.insert(animals, {
+				species = animal.species.id,
+				satiety = math.round(animal.satiety),
+				hydration = math.round(animal.hydration),
+			})
+		end
+		table.insert(habitats, {
+			type = habitat.def.id,
+			x = habitat.x,
+			z = habitat.z,
+			food = math.round(habitat.food),
+			water = math.round(habitat.water),
+			animals = animals,
+		})
+	end
+	return { money = zoo.money.Value, savedAt = os.time(), habitats = habitats }
+end
+
+local function toGate(session: Session, character: Model)
+	character:WaitForChild("HumanoidRootPart", 10)
+	task.wait()
+	if character.Parent then
+		character:PivotTo(session.plot.cframe * CFrame.new(0, 4, -Config.PlotSize / 2 + 5) * CFrame.Angles(0, math.pi, 0))
+	end
+end
+
+local function startZoo(session: Session, slot: number)
+	local player = session.player
+	local saved = session.save.slots[tostring(slot)]
+
+	local folder = Instance.new("Folder")
+	folder.Name = "Zoo_" .. player.UserId
+	folder.Parent = world
+
+	session.money.Value = if saved then saved.money else Config.StartingMoney
+	local zoo: Zoo = {
+		player = player,
+		plot = session.plot,
+		money = session.money,
+		habitats = {},
+		visitors = 0,
+		active = true,
+		folder = folder,
+		lastAction = 0,
+		nextId = 1,
+	}
+	if saved then
+		for _, item in saved.habitats do
+			local def = Config.getHabitat(item.type)
+			if def then
+				local habitat = addHabitat(zoo, def, item.x, item.z)
+				habitat.food = item.food
+				habitat.water = item.water
+				local reach = def.size / 2 - 6
+				for _, animal in item.animals do
+					local species = Config.getSpecies(animal.species)
+					if species then
+						local x, z = (math.random() * 2 - 1) * reach, (math.random() * 2 - 1) * reach
+						addAnimal(habitat, species, x, z, animal.satiety, animal.hydration)
+					end
+				end
+				publishHabitat(habitat)
+			end
+		end
+	end
+	publishZoo(zoo)
+
+	zoos[player] = zoo
+	session.slot = slot
+	session.save.capture() -- una partida nueva existe desde que se elige
+	player:SetAttribute("Playing", slot)
+	if player.Character then
+		task.spawn(toGate, session, player.Character)
+	end
+end
+
+-- Pasa el zoo a la memoria de la partida y lo quita del mapa
+local function stopZoo(session: Session)
+	local zoo = zoos[session.player]
+	if not zoo then
+		return
+	end
+	session.save.capture()
+	zoos[session.player] = nil
+	session.slot = nil
+	zoo.active = false
+	zoo.folder:Destroy()
+	session.player:SetAttribute("Playing", 0)
+end
+
+local function saveNow(session: Session): boolean
+	local saved = Saves.save(session.save)
+	session.player:SetAttribute("NotSaving", not saved)
+	return saved
+end
+
+local function loadSession(session: Session)
+	local player = session.player
+	player:SetAttribute("SaveStatus", "loading")
+	Saves.load(session.save, function()
+		return not session.finished
+	end)
+	if session.finished then
+		Saves.save(session.save, true) -- se fue mientras cargaba: soltar el candado
+		return
+	end
+	player:SetAttribute("SaveStatus", session.save.status)
+end
+
+local function listSlots(session: Session): { any }
+	local result: { any } = {}
+	for slot = 1, Config.SlotCount do
+		local saved = session.save.slots[tostring(slot)]
+		if saved then
+			local animals = 0
+			for _, habitat in saved.habitats do
+				animals += #habitat.animals
+			end
+			result[slot] = { money = saved.money, savedAt = saved.savedAt, habitats = #saved.habitats, animals = animals }
+		else
+			result[slot] = false
+		end
+	end
+	return result
+end
+
+slotRemote.OnServerInvoke = function(player: Player, name: unknown, slot: unknown): any
+	local session = sessions[player]
+	if not session or session.finished then
+		return nil
+	end
+	local status = session.save.status
+	local playing = zoos[player] ~= nil
+
+	if name == "List" then
+		return listSlots(session)
+	elseif name == "Exit" and playing then
+		stopZoo(session)
+		task.spawn(saveNow, session)
+		return true
+	elseif playing then
+		return false
+	elseif name == "Retry" and (status == "locked" or status == "error") then
+		task.spawn(loadSession, session)
+		return true
+	elseif name == "PlayWithoutSaving" and status == "error" then
+		session.save.status = "off"
+		player:SetAttribute("NotSaving", true)
+		player:SetAttribute("SaveStatus", "off")
+		return true
+	end
+
+	if status ~= "ready" and status ~= "off" then
+		return false
+	end
+	if typeof(slot) ~= "number" or slot % 1 ~= 0 or slot < 1 or slot > Config.SlotCount then
+		return false
+	end
+	if name == "Choose" then
+		startZoo(session, slot)
+		return true
+	elseif name == "Delete" and session.save.slots[tostring(slot)] then
+		session.save.slots[tostring(slot)] = nil
+		task.spawn(saveNow, session)
+		return true
+	end
+	return false
+end
+
 -- Entrada y salida de jugadores ----------------------------------------------
 
 local function onPlayerAdded(player: Player)
-	if zoos[player] then
+	if sessions[player] then
 		return
 	end
 	local plotIndex: number? = nil
@@ -458,52 +658,77 @@ local function onPlayerAdded(player: Player)
 	stats.Name = "leaderstats"
 	local money = Instance.new("IntValue")
 	money.Name = "Dinero"
-	money.Value = Config.StartingMoney
 	money.Parent = stats
 	stats.Parent = player
 
-	local folder = Instance.new("Folder")
-	folder.Name = "Zoo_" .. player.UserId
-	folder.Parent = world
-
-	zoos[player] = {
+	local session: Session = {
 		player = player,
 		plot = plot,
 		money = money,
-		habitats = {},
-		visitors = 0,
-		active = true,
-		folder = folder,
-		lastAction = 0,
-		nextId = 1,
+		save = Saves.newSession(player.UserId),
+		slot = nil,
+		finished = false,
 	}
+	session.save.capture = function()
+		local zoo = zoos[player]
+		if zoo and session.slot then
+			session.save.slots[tostring(session.slot)] = snapshot(zoo)
+		end
+	end
+	sessions[player] = session
+	player:SetAttribute("Playing", 0)
 	player:SetAttribute("PlotCFrame", plot.cframe)
 	player:SetAttribute("PlotIndex", plotIndex)
 
-	local function toGate(character: Model)
-		character:WaitForChild("HumanoidRootPart", 10)
-		task.wait()
-		if character.Parent then
-			character:PivotTo(plot.cframe * CFrame.new(0, 4, -Config.PlotSize / 2 + 5) * CFrame.Angles(0, math.pi, 0))
-		end
-	end
-	player.CharacterAdded:Connect(toGate)
+	player.CharacterAdded:Connect(function(character)
+		toGate(session, character)
+	end)
 	if player.Character then
-		task.spawn(toGate, player.Character)
+		task.spawn(toGate, session, player.Character)
 	end
+
+	loadSession(session)
+
+	-- Autoguardado, desfasado al azar para no guardar a todos a la vez
+	task.wait(math.random() * Config.AutosaveSeconds)
+	while not session.finished do
+		if session.save.status == "ready" then
+			saveNow(session)
+		end
+		task.wait(Config.AutosaveSeconds)
+	end
+end
+
+local pendingSaves = 0
+local function finishSession(session: Session)
+	if session.finished then
+		return
+	end
+	session.finished = true
+	stopZoo(session)
+	sessions[session.player] = nil
+	session.plot.owner = nil
+	session.plot.label.Text = "Parcela libre"
+	pendingSaves += 1
+	Saves.save(session.save, true)
+	pendingSaves -= 1
 end
 
 Players.PlayerAdded:Connect(onPlayerAdded)
 Players.PlayerRemoving:Connect(function(player)
-	local zoo = zoos[player]
-	if not zoo then
-		return
+	local session = sessions[player]
+	if session then
+		finishSession(session)
 	end
-	zoos[player] = nil
-	zoo.active = false
-	zoo.folder:Destroy()
-	zoo.plot.owner = nil
-	zoo.plot.label.Text = "Parcela libre"
+end)
+game:BindToClose(function()
+	for _, session in table.clone(sessions) do
+		task.spawn(finishSession, session)
+	end
+	local limit = os.clock() + 25
+	while pendingSaves > 0 and os.clock() < limit do
+		task.wait(0.1)
+	end
 end)
 for _, player in Players:GetPlayers() do
 	task.spawn(onPlayerAdded, player)
