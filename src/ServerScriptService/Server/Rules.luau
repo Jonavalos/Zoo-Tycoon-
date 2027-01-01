@@ -1,6 +1,7 @@
 -- Pure game rules: no instances, no saving. Animals are known by name.
 local Config = require(game:GetService("ReplicatedStorage").Shared.Config)
-local Rules = { animals = {} }
+local Rules = { animals = {}, decorations = {} }
+for _, decoration in Config.Decorations do Rules.decorations[decoration.name] = decoration end
 for _, animal in Config.Animals do Rules.animals[animal.name] = animal end
 
 -- seconds between berries, and coins per berry
@@ -14,12 +15,28 @@ function Rules.berryValue(name)
 	return math.max(1, math.floor(Config.Rarities[animal.rarity].value * animal.value + 0.5))
 end
 
-function Rules.income(name)
-	return Rules.berryValue(name) / Rules.dropSeconds(name)
-end
-
 function Rules.price(name)
 	return Config.Rarities[Rules.animals[name].rarity].price
+end
+
+-- how many visitors these animals attract at the same time
+function Rules.visitors(names)
+	if #names == 0 then return 0 end
+	local appeal = 0
+	for _, name in names do appeal += Config.Rarities[Rules.animals[name].rarity].appeal end
+	return math.min(Config.MaxVisitors, Config.BaseVisitors + math.floor(appeal / Config.AppealPerVisitor))
+end
+
+function Rules.tickets(name)
+	return Config.Rarities[Rules.animals[name].rarity].tickets
+end
+
+function Rules.refund(decoration)
+	return math.floor(Rules.decorations[decoration].price * Config.DecorRefund)
+end
+
+function Rules.sellPrice(name)
+	return math.floor(Rules.price(name) * Config.AnimalRefund)
 end
 
 function Rules.ofRarity(tier)
@@ -60,25 +77,21 @@ function Rules.stock(period)
 	return stock
 end
 
--- Where a new animal goes, given the names already owned. Returns "added";
--- "swapped" and the position of the weakest animal of a full habitat; or "full".
-function Rules.place(names, name)
-	local count, weakest = 0, nil
-	for i, other in names do
-		if Rules.animals[other].habitat == Rules.animals[name].habitat then
-			count += 1
-			if not weakest or Rules.income(other) < Rules.income(names[weakest]) then weakest = i end
-		end
+-- Whether the habitat of an animal has room, given the names already placed.
+function Rules.hasRoom(names, name)
+	local count = 0
+	for _, other in names do
+		if Rules.animals[other].habitat == Rules.animals[name].habitat then count += 1 end
 	end
-	if count < Config.MaxPerHabitat then return "added" end
-	if Rules.income(name) > Rules.income(names[weakest]) then return "swapped", weakest end
-	return "full"
+	return count < Config.MaxPerHabitat
 end
 
--- Saves up to version 3 stored Aggys as rarity numbers: each becomes an animal of that rarity.
+-- Current name of a saved animal, or nil if it no longer exists.
+-- Saves up to version 3 stored rarity numbers: each becomes an animal of that rarity.
 function Rules.fromSave(saved)
 	if type(saved) == "number" then return Rules.ofRarity(math.clamp(saved, 1, #Config.Rarities))[1] end
-	return Rules.animals[saved] and saved
+	local name = Config.RenamedAnimals[saved] or saved
+	return Rules.animals[name] and name
 end
 
 return Rules

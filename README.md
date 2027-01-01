@@ -1,6 +1,6 @@
 # Sanctuary Creator (Zoo Tycoon, Roblox)
 
-Simulador de colección protagonizado por **Aggy**, un caimán bebé (diseño turquesa tipo juguete de vinilo).
+Simulador de colección de animales de zoológico. El primer animal de cada jugador es un caimán (**Alligator**).
 
 ## Dónde está cada cosa
 - **Experiencia de Roblox "Zoo Tycoon V0"** (lugar 111285663867002): el juego que editamos juntos con Team Create. Aquí viven el mapa, los modelos y la iluminación.
@@ -34,19 +34,39 @@ Reglas:
 ## Mapa de islas
 - La isla central (`Workspace.World`) tiene el spawn, las tiendas y la zona de venta.
 - Cada jugador recibe una isla con 6 hábitats y un puente. El servidor la copia de `ServerStorage.IslandTemplate` al entrar y la quita al salir. Para cambiar todas las islas, edita esa plantilla, sin mover su pivote (el centro del mapa).
-- Hay 23 animales en `Animals` de `Config`, cada uno con rareza y hábitat fijos. Caben 6 por hábitat; con el hábitat lleno, uno mejor sustituye al que menos gana.
+- Hay 23 animales en `Animals` de `Config`, cada uno con rareza y hábitat fijos. Caben 9 por hábitat (`MaxPerHabitat`, igual que los `UnitSlots` de la plantilla); con el hábitat lleno, los nuevos van al inventario.
 - Cada rareza tiene su tiempo entre bayas (`seconds`) y su valor (`value`) en `Rarities`: cuanto más rara, más rápido y más valor. Cada animal los multiplica con `dropTime` y `value` en `Animals`.
-- Los modelos están en `ReplicatedStorage.Animals` y son provisionales. Para poner uno de Blockbench, sustituye el `Model` por otro con el mismo nombre, el pivote en el suelo y mirando al frente (-Z). La foto de la tienda sale del propio modelo. No cambies los nombres: las partidas guardadas los usan.
+- Los modelos están en `ReplicatedStorage.Animals` y son provisionales. Para poner uno de Blockbench, sustituye el `Model` por otro con el mismo nombre, el pivote en el suelo y mirando al frente (-Z). La foto de la tienda sale del propio modelo. No hace falta animarlo: el juego mueve el cuerpo entero al caminar. No cambies los nombres: las partidas guardadas los usan.
 - `ServerStorage.World_Backup` es el mapa rectangular anterior. Se puede borrar cuando el nuevo esté aprobado.
+- `ServerStorage.IslandTemplate_Backup` es la isla pequeña anterior. También se puede borrar cuando la nueva esté aprobada.
 
 ## Explorer Shop
 - Muestra todos los animales con foto, precio y existencias. Cambia cada 10 minutos (`ShopSeconds`) a la vez en todos los servidores.
 - En `Rarities`: `price` es el precio, `stock` la probabilidad de salir en cada cambio y `most` el máximo de unidades por jugador. Siempre hay al menos un animal Common.
-- Las dos tiendas tienen un vendedor fijo: el modelo `Vendor` dentro de `EggStore` y `ExplorerShop` en `Workspace.World.Hub`. Solo existe en la experiencia.
+- Las tres tiendas tienen un vendedor fijo: el modelo `Vendor` dentro de `EggStore`, `ExplorerShop` y `AnimalMarket` en `Workspace.World.Hub`. Solo existe en la experiencia.
+
+## Hábitats, inventario y venta
+- Los animales pasean por su hábitat sin cruzarse. El servidor (`Server/Wander`) decide cada paseo y cada cliente (`Client/Habitats`) mueve los modelos. En el servidor el modelo no se mueve: para saber dónde está un animal, usa `Wander.at`.
+- Cada hábitat está cerrado con un portón (`Gate`) que solo se abre cuando se acerca el dueño de la isla.
+- El botón "Animals" abre el inventario (`InventorySize`, 50): "Store" guarda un animal y "Place in zoo" lo devuelve a su hábitat. Los guardados no dan bayas ni atraen visitantes.
+- En `AnimalMarket` se venden animales por la mitad de su precio (`AnimalRefund`), primero los guardados. El último animal no se puede vender.
+
+## Visitantes y decoración
+- Los visitantes llegan en barco, recorren hasta 3 hábitats con animales y pagan tickets en cada uno. Visitantes a la vez = `BaseVisitors` + suma de `appeal` de los animales / `AppealPerVisitor`, hasta `MaxVisitors`. `tickets` en `Rarities` es lo que pagan por ver un animal de esa rareza.
+- El servidor (`Server/Visitors`) planea cada paseo y cobra; cada cliente (`Client/Visitors`) dibuja a los visitantes a partir de ese plan.
+- Los tickets compran decoración en el cartel "DECOR" de cada hábitat propio. Caben 8 por hábitat (`DecorPerHabitat`, igual que los `DecorSpots` de la plantilla). Quitar una devuelve la mitad del precio.
+- Los modelos están en `ReplicatedStorage.Decorations`, con las mismas reglas que los animales: mismo nombre, pivote en el suelo y mirando a -Z. Solo existen en la experiencia.
+
+## Mejoras con Robux
+- Se compran desde el botón "Upgrades". Seis son pases de juego, para siempre: caminar 50% más rápido, el doble de monedas por las bayas, el doble de tickets de los visitantes, recolección automática, 300 bayas a la vez y 150 animales guardados. Los paquetes de monedas son productos que se pueden comprar varias veces. Vender animales y quitar decoración no se duplica, porque entonces comprar y devolver saldría gratis.
+- **Falta crearlos** en Creator Hub > Monetization (Passes y Developer Products), donde también se pone el precio, y copiar cada ID en `Passes` y `CoinPacks` de `Config`. Mientras el `id` sea 0, los jugadores no ven la mejora y en Studio su botón la activa para probarla.
+- `Server/Passes` pregunta a Roblox quién tiene cada pase; no se guarda en la partida, porque puede terminar (pruebas gratis, reembolsos).
+- `Server/CoinPacks` entrega las monedas y solo confirma la compra a Roblox cuando están guardadas. Los últimos 100 recibos se guardan (`receipts`) para no pagar dos veces.
+- Como las monedas compran huevos al azar, Roblox exige mostrar la probabilidad de cada animal (botón "Details") y los paquetes se ocultan donde está restringido. Hay que declararlo en el cuestionario de madurez del juego. Si cambian cómo sale el animal del huevo, cambien también esa lista.
 
 ## Guardado
-- Cada jugador tiene 3 espacios (`SaveSlots` en `Config`) y elige uno al entrar. Puede cambiar con el botón "Island N". Monedas, animales y bayas recogidas son independientes en cada uno; las existencias de la tienda son comunes a los tres.
-- Los tres se guardan juntos en la clave `User_<id>` (versión 4). Las partidas anteriores se convierten solas: cada Aggy pasa a ser un animal de su misma rareza. Una versión antigua del juego no entiende este formato: no la usen con el mismo `DataStoreName`.
+- Cada jugador tiene 3 espacios (`SaveSlots` en `Config`) y elige uno al entrar. Puede cambiar con el botón "Island N". Monedas, tickets, animales, inventario, decoración y bayas recogidas son independientes en cada uno; las existencias de la tienda son comunes a los tres.
+- Los tres se guardan juntos en la clave `User_<id>` (versión 6). Las partidas anteriores se convierten solas: los animales de las primeras versiones pasan a ser otros de su misma rareza, y cada "Aggy" pasa a ser un Alligator. Si cambian el nombre de un animal, añadan el anterior a `RenamedAnimals` en `Config` para que nadie lo pierda. Una versión antigua del juego no entiende este formato: no la usen con el mismo `DataStoreName`.
 
 ## Configuración de la experiencia
 - Game Settings > Security > Enable Studio Access to API Services
@@ -60,8 +80,11 @@ Reglas:
 - [x] Mapa de islas: isla central y una isla por jugador, probado en Studio con 3 jugadores simulados
 - [x] Tres islas guardadas por jugador, con menú de selección, probado en Studio con 3 jugadores simulados
 - [x] 22 animales nuevos y Explorer Shop rotativa, probados en Studio con 3 jugadores simulados. Falta ajustar el ritmo jugando.
+- [x] Islas más grandes, visitantes, tickets y decoración, probados en Studio con 3 jugadores simulados. Falta ajustar precios jugando.
+- [x] Hábitats cerrados, animales que pasean, inventario y venta de animales, probados en Studio con 3 jugadores simulados
+- [ ] Mejoras con Robux: programadas y probadas en Studio sin pases reales. Falta crear los pases y productos, y probar una compra.
 - [ ] Modelos definitivos de los animales en Blockbench
-- [ ] Visuales: Aggy en GLB con colores horneados, 6 niveles de rareza con materiales, accesorios y partículas
+- [ ] Visuales: 6 niveles de rareza con materiales, accesorios y partículas
 - [ ] Arte y sonido: icono 1:1, miniatura 16:9, 5 skins de tienda diaria (Adventurer, Mist, Fire, Ice, Space), sonidos
 - [ ] Monetización: passes (2x Cash, Auto-Collect), productos (Coin Packs, Luck Boost), MarketplaceService
 - [ ] TikTok 9:16 de 25-30 s que termina en "Search Sanctuary Creator on Roblox"

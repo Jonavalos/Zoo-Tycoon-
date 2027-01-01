@@ -3,6 +3,9 @@ local RS = game:GetService("ReplicatedStorage")
 local Shared = RS:WaitForChild("Shared")
 local Config = require(Shared:WaitForChild("Config"))
 local Action = Shared:WaitForChild("Action")
+local HttpService = game:GetService("HttpService")
+local MarketplaceService = game:GetService("MarketplaceService")
+local inStudio = game:GetService("RunService"):IsStudio()
 local player = Players.LocalPlayer
 local white = Color3.new(1, 1, 1)
 
@@ -25,11 +28,25 @@ local function edge(class, name, anchor, position, height, color, width)
 	return t
 end
 local left, top, right = Vector2.zero, Vector2.new(0.5, 0), Vector2.new(1, 0.5)
-local coins = edge("TextLabel", "Coins", left, UDim2.fromOffset(8, 6), 28, Color3.fromRGB(255, 220, 70))
-local carry = edge("TextLabel", "Carry", left, UDim2.fromOffset(8, 38), 28, Color3.fromRGB(150, 240, 220))
-local units = edge("TextLabel", "Units", left, UDim2.fromOffset(8, 70), 28, white)
+local coins = edge("TextLabel", "Coins", left, UDim2.fromOffset(8, 6), 24, Color3.fromRGB(255, 220, 70))
+local tickets = edge("TextLabel", "Tickets", left, UDim2.fromOffset(8, 33), 24, Color3.fromRGB(255, 170, 210))
+local carry = edge("TextLabel", "Carry", left, UDim2.fromOffset(8, 60), 24, Color3.fromRGB(150, 240, 220))
+local units = edge("TextLabel", "Units", left, UDim2.fromOffset(8, 87), 24, white) -- animals and visitors
 local restock = edge("TextLabel", "Restock", top, UDim2.new(0.5, 0, 0, 6), 28, Color3.fromRGB(255, 190, 120))
 local islandButton = edge("TextButton", "Islands", right, UDim2.new(1, -8, 0.5, -20), 44, Color3.fromRGB(150, 220, 255), 110)
+local bagButton = edge("TextButton", "Bag", right, UDim2.new(1, -8, 0.5, -70), 44, Color3.fromRGB(190, 240, 160), 110)
+bagButton.Text = "🎒 Animals"
+local upgradesButton = edge("TextButton", "Upgrades", Vector2.new(1, 0), UDim2.new(1, -8, 0, 6), 28, Color3.fromRGB(255, 225, 120), 110)
+upgradesButton.Text = "⚡ Upgrades"
+-- what can be bought with Robux, or tested in Studio
+local function onSale(items)
+	local list = {}
+	for _, item in items do
+		if item.id ~= 0 or inStudio then table.insert(list, item) end
+	end
+	return list
+end
+local passes, packs = onSale(Config.Passes), onSale(Config.CoinPacks)
 -- messages have their own layer, so the shop window never hides them
 local toastGui = Instance.new("ScreenGui") toastGui.Name = "ToastUI" toastGui.ResetOnSpawn = false toastGui.DisplayOrder = 3 toastGui.Parent = player.PlayerGui
 local toast = text("TextLabel", "Toast", 1, toastGui, UDim2.new(0.92, 0, 0, 34), white)
@@ -51,8 +68,12 @@ local hub = workspace:WaitForChild("World"):WaitForChild("Hub")
 local eggPrompt = hub:WaitForChild("EggStore"):WaitForChild("BuyPrompt"):WaitForChild("eggPrompt")
 local shopPart = hub:WaitForChild("ExplorerShop"):WaitForChild("ShopPrompt")
 local shopPrompt = shopPart:WaitForChild("shopPrompt")
-eggPrompt.PromptShown:Connect(function() odds.Visible = true end)
-eggPrompt.PromptHidden:Connect(function() odds.Visible = false end)
+local marketPart = hub:WaitForChild("AnimalMarket"):WaitForChild("MarketPrompt")
+local marketPrompt = marketPart:WaitForChild("marketPrompt")
+local details = text("TextButton", "OddsDetails", 1, gui, UDim2.fromOffset(156, 26), white)
+details.AnchorPoint = Vector2.new(1, 0) details.Visible = false details.Text = "Details: all odds"
+eggPrompt.PromptShown:Connect(function() odds.Visible, details.Visible = true, true end)
+eggPrompt.PromptHidden:Connect(function() odds.Visible, details.Visible = false, false end)
 
 -- "1234567" -> "1,234,567"
 local function commas(n)
@@ -62,8 +83,9 @@ local active, idle, danger = Color3.fromRGB(40, 150, 90), Color3.fromRGB(70, 75,
 local function refresh()
 	local get = function(n) return player:GetAttribute(n) or 0 end
 	coins.Text = "💰 " .. commas(get("Coins"))
-	carry.Text = "🍒 " .. get("Carry") .. "/" .. Config.CarryLimit
-	units.Text = "🐾 " .. get("Units") .. " animals"
+	carry.Text = "🍒 " .. get("Carry") .. "/" .. (if player:GetAttribute("PassBag") then Config.BigCarryLimit else Config.CarryLimit)
+	units.Text = "🐾 " .. get("Units") .. "   👥 " .. get("Visitors")
+	tickets.Text = "🎟️ " .. commas(get("Tickets"))
 end
 player.AttributeChanged:Connect(refresh)
 refresh()
@@ -99,7 +121,8 @@ end
 
 local function showSlot()
 	local slot = player:GetAttribute("Slot")
-	for _, item in { coins, carry, units, restock, islandButton } do item.Visible = slot ~= nil end
+	for _, item in { coins, tickets, carry, units, restock, islandButton, bagButton } do item.Visible = slot ~= nil end
+	upgradesButton.Visible = slot ~= nil and (#passes > 0 or #packs > 0 and player:GetAttribute("CoinPacks") == true)
 	islandButton.Text = "🏝️ Island " .. tostring(slot)
 	if slot then menu.Visible = false refresh() end
 end
@@ -125,32 +148,54 @@ Shared:WaitForChild("Slots").OnClientEvent:Connect(function(list, last, message)
 	menu.Visible = true
 end)
 
--- Explorer Shop: every animal with its photo, price and stock
-local shopGui = Instance.new("ScreenGui") shopGui.Name = "ShopUI" shopGui.ResetOnSpawn = false shopGui.DisplayOrder = 2
-shopGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling shopGui.Enabled = false shopGui.Parent = player.PlayerGui
-local window = Instance.new("Frame") window.Name = "Window" window.AnchorPoint = Vector2.new(0.5, 0.5) window.Position = UDim2.fromScale(0.5, 0.5)
-window.Size = UDim2.fromScale(0.94, 0.94) window.BackgroundColor3 = Color3.fromRGB(20, 28, 42) window.Active = true window.Parent = shopGui
-Instance.new("UICorner").Parent = window
-local windowLimit = Instance.new("UISizeConstraint") windowLimit.MaxSize = Vector2.new(480, 520) windowLimit.Parent = window
-local shopTitle = text("TextLabel", "Title", 1, window, UDim2.new(0.5, -30, 0, 34), white)
-shopTitle.Position = UDim2.fromOffset(6, 6) shopTitle.BackgroundTransparency = 1 shopTitle.Text = "Explorer Shop"
-local shopTimer = text("TextLabel", "Timer", 2, window, UDim2.new(0.5, -26, 0, 34), Color3.fromRGB(255, 190, 120))
-shopTimer.Position = UDim2.new(0.5, -20, 0, 6)
-local shopClose = text("TextButton", "Close", 3, window, UDim2.fromOffset(36, 34), white)
-shopClose.AnchorPoint = Vector2.new(1, 0) shopClose.Position = UDim2.new(1, -6, 0, 6) shopClose.BackgroundColor3 = danger shopClose.Text = "X"
-shopClose.Activated:Connect(function() shopGui.Enabled = false end)
-local list = Instance.new("ScrollingFrame") list.Name = "List" list.Position = UDim2.fromOffset(6, 46) list.Size = UDim2.new(1, -12, 1, -52)
-list.BackgroundTransparency = 1 list.BorderSizePixel = 0 list.ScrollBarThickness = 6 list.CanvasSize = UDim2.new()
-list.AutomaticCanvasSize = Enum.AutomaticSize.Y list.ScrollingDirection = Enum.ScrollingDirection.Y list.Parent = window
-local listLayout = Instance.new("UIListLayout") listLayout.Padding = UDim.new(0, 5) listLayout.SortOrder = Enum.SortOrder.LayoutOrder listLayout.Parent = list
+-- Only one window is open at a time.
+local windows = {}
+local function openWindow(screen)
+	for _, other in windows do other.Enabled = other == screen end
+end
+-- A window with a title, a note, a close button and a scrolling list
+local function makeWindow(name, noteName, noteColor)
+	local screen = Instance.new("ScreenGui") screen.Name = name screen.ResetOnSpawn = false screen.DisplayOrder = 2
+	screen.ZIndexBehavior = Enum.ZIndexBehavior.Sibling screen.Enabled = false screen.Parent = player.PlayerGui
+	local window = Instance.new("Frame") window.Name = "Window" window.AnchorPoint = Vector2.new(0.5, 0.5) window.Position = UDim2.fromScale(0.5, 0.5)
+	window.Size = UDim2.fromScale(0.94, 0.94) window.BackgroundColor3 = Color3.fromRGB(20, 28, 42) window.Active = true window.Parent = screen
+	Instance.new("UICorner").Parent = window
+	local windowLimit = Instance.new("UISizeConstraint") windowLimit.MaxSize = Vector2.new(480, 520) windowLimit.Parent = window
+	local heading = text("TextLabel", "Title", 1, window, UDim2.new(0.5, -30, 0, 34), white)
+	heading.Position = UDim2.fromOffset(6, 6) heading.BackgroundTransparency = 1
+	local note = text("TextLabel", noteName, 2, window, UDim2.new(0.5, -26, 0, 34), noteColor)
+	note.Position = UDim2.new(0.5, -20, 0, 6)
+	local exit = text("TextButton", "Close", 3, window, UDim2.fromOffset(36, 34), white)
+	exit.AnchorPoint = Vector2.new(1, 0) exit.Position = UDim2.new(1, -6, 0, 6) exit.BackgroundColor3 = danger exit.Text = "X"
+	exit.Activated:Connect(function() screen.Enabled = false end)
+	local list = Instance.new("ScrollingFrame") list.Name = "List" list.Position = UDim2.fromOffset(6, 46) list.Size = UDim2.new(1, -12, 1, -52)
+	list.BackgroundTransparency = 1 list.BorderSizePixel = 0 list.ScrollBarThickness = 6 list.CanvasSize = UDim2.new()
+	list.AutomaticCanvasSize = Enum.AutomaticSize.Y list.ScrollingDirection = Enum.ScrollingDirection.Y list.Parent = window
+	local listLayout = Instance.new("UIListLayout") listLayout.Padding = UDim.new(0, 5) listLayout.SortOrder = Enum.SortOrder.LayoutOrder listLayout.Parent = list
+	table.insert(windows, screen)
+	return screen, list, heading, note
+end
 
--- The photo is the animal's own model, so it follows any change to the model.
-local function photo(name, parent)
+-- Odds of every animal in the egg: all the animals of a rarity share its odds equally.
+local oddsGui, oddsList, oddsTitle, oddsNote = makeWindow("EggOddsUI", "Note", Color3.fromRGB(190, 200, 215))
+oddsTitle.Text, oddsNote.Text = "Egg odds", "Rounded to 6 decimals"
+local perRarity = {}
+for _, animal in Config.Animals do perRarity[animal.rarity] = (perRarity[animal.rarity] or 0) + 1 end
+for order, animal in Config.Animals do
+	local rarity = Config.Rarities[animal.rarity]
+	local chance = string.format("%.6f", rarity.chance / perRarity[animal.rarity]):gsub("0+$", ""):gsub("%.$", "")
+	local row = text("TextLabel", animal.name, order, oddsList, UDim2.new(1, -10, 0, 28), rarity.color)
+	row.Text = animal.name .. " (" .. rarity.name .. "): " .. chance .. "%"
+end
+details.Activated:Connect(function() openWindow(oddsGui) end)
+
+-- The photo is the item's own model, so it follows any change to the model.
+local function photo(folder, name, parent)
 	local view = Instance.new("ViewportFrame") view.Name = "Photo" view.Size = UDim2.fromOffset(68, 68) view.Position = UDim2.fromOffset(4, 4)
 	view.BackgroundColor3 = Color3.fromRGB(130, 190, 215) view.Ambient = Color3.fromRGB(190, 190, 190)
 	view.LightColor = white view.LightDirection = Vector3.new(0.5, -1, 0.8)
 	Instance.new("UICorner").Parent = view
-	local model = Shared.Parent:WaitForChild("Animals"):WaitForChild(name):Clone() model:PivotTo(CFrame.new()) model.Parent = view
+	local model = RS:WaitForChild(folder):WaitForChild(name):Clone() model:PivotTo(CFrame.new()) model.Parent = view
 	local box, size = model:GetBoundingBox()
 	local camera = Instance.new("Camera") camera.FieldOfView = 30
 	camera.CFrame = CFrame.lookAt(box.Position + Vector3.new(-0.7, 0.35, -1).Unit * size.Magnitude * 1.75, box.Position)
@@ -161,27 +206,42 @@ local function short(n)
 	return if n >= 1000 then (tostring(n / 1000) .. "K") else tostring(n)
 end
 
+-- One item of a list, with the photo of a model if there is a folder. Returns the card, its photo, its buy button and a function to add text lines.
+local function makeCard(list, folder, name, order)
+	local card = Instance.new("Frame") card.Name = name card.LayoutOrder = order card.Size = UDim2.new(1, -10, 0, 76)
+	card.BackgroundColor3 = Color3.fromRGB(38, 50, 70) card.Parent = list
+	Instance.new("UICorner").Parent = card
+	local function label(labelName, y, height, color)
+		local l = text("TextLabel", labelName, 1, card, UDim2.new(1, -196, 0, height), color)
+		l.Position = UDim2.fromOffset(76, y) l.BackgroundTransparency = 1 l.TextXAlignment = Enum.TextXAlignment.Left
+		return l
+	end
+	label("ItemName", 4, 28, white).Text = name
+	local buy = text("TextButton", "Buy", 1, card, UDim2.fromOffset(112, 34), white)
+	buy.Position = UDim2.new(1, -118, 0, 36) buy.BackgroundTransparency = 0
+	return card, folder and photo(folder, name, card), buy, label
+end
+-- a second button, above the main one
+local function secondButton(card, name, color)
+	local button = text("TextButton", name, 1, card, UDim2.fromOffset(112, 28), white)
+	button.Position = UDim2.new(1, -118, 0, 4) button.BackgroundTransparency = 0 button.BackgroundColor3 = color
+	return button
+end
+
+-- Explorer Shop: every animal with its photo, price and stock
+local shopGui, list, shopTitle, shopTimer = makeWindow("ShopUI", "Timer", Color3.fromRGB(255, 190, 120))
+shopTitle.Text = "Explorer Shop"
 local stock, restockAt = {}, nil
 local entries = {}
 for order, animal in Config.Animals do
 	local rarity = Config.Rarities[animal.rarity]
-	local card = Instance.new("Frame") card.Name = animal.name card.Size = UDim2.new(1, -10, 0, 76)
-	card.BackgroundColor3 = Color3.fromRGB(38, 50, 70) card.Parent = list
-	Instance.new("UICorner").Parent = card
-	local function label(name, y, height, color)
-		local l = text("TextLabel", name, 1, card, UDim2.new(1, -196, 0, height), color)
-		l.Position = UDim2.fromOffset(76, y) l.BackgroundTransparency = 1 l.TextXAlignment = Enum.TextXAlignment.Left
-		return l
-	end
-	label("AnimalName", 4, 28, white).Text = animal.name
+	local card, picture, buy, label = makeCard(list, "Animals", animal.name, order)
 	label("Rarity", 30, 22, rarity.color).Text = rarity.name
 	label("Habitat", 50, 22, Color3.fromRGB(190, 200, 215)).Text = animal.habitat
 	local left = text("TextLabel", "Stock", 1, card, UDim2.fromOffset(112, 28), white)
 	left.Position = UDim2.new(1, -118, 0, 6) left.BackgroundTransparency = 1
-	local buy = text("TextButton", "Buy", 1, card, UDim2.fromOffset(112, 34), white)
-	buy.Position = UDim2.new(1, -118, 0, 36) buy.BackgroundTransparency = 0
 	buy.Activated:Connect(function() Action:FireServer("buy", animal.name) end)
-	entries[animal.name] = { card = card, photo = photo(animal.name, card), left = left, buy = buy, order = order, price = rarity.price }
+	entries[animal.name] = { card = card, photo = picture, left = left, buy = buy, order = order, price = rarity.price }
 end
 local function showStock()
 	for name, entry in entries do
@@ -205,8 +265,170 @@ end)
 shopPrompt.Triggered:Connect(function()
 	if not player:GetAttribute("Slot") then return end
 	list.CanvasPosition = Vector2.zero
-	shopGui.Enabled = true
+	openWindow(shopGui)
 end)
+
+-- Inventory (from anywhere) and Animal Market: the animals the player owns, one card per name
+local gray = Color3.fromRGB(190, 200, 215)
+local bagGui, bagList, bagTitle, bagNote = makeWindow("InventoryUI", "Count", Color3.fromRGB(190, 240, 160))
+local marketGui, marketList, marketTitle, marketNote = makeWindow("MarketUI", "Coins", Color3.fromRGB(255, 220, 70))
+bagTitle.Text, marketTitle.Text = "My animals", "Sell animals"
+local ownedEntries = {}
+for index, animal in Config.Animals do
+	local name, rarity = animal.name, Config.Rarities[animal.rarity]
+	local order = index - animal.rarity * 1000 -- rarest first
+	local bagCard, _, place, bagLabel = makeCard(bagList, "Animals", name, order)
+	bagLabel("Rarity", 30, 22, rarity.color).Text = rarity.name .. " · " .. animal.habitat
+	local store = secondButton(bagCard, "Store", Color3.fromRGB(45, 95, 150))
+	store.Text, place.Text = "Store", "Place in zoo"
+	place.BackgroundColor3 = active
+	store.Activated:Connect(function() Action:FireServer("store", name) end)
+	place.Activated:Connect(function() Action:FireServer("place", name) end)
+
+	local marketCard, _, sell, marketLabel = makeCard(marketList, "Animals", name, order)
+	marketLabel("Rarity", 30, 22, rarity.color).Text = rarity.name
+	local price = "Sell: +" .. commas(math.floor(rarity.price * Config.AnimalRefund))
+	sell.Text, sell.BackgroundColor3 = price, active
+	local asked = 0
+	sell.Activated:Connect(function()
+		-- valuable animals need a second tap
+		if animal.rarity >= 4 and os.clock() - asked > 3 then
+			asked = os.clock()
+			sell.Text, sell.BackgroundColor3 = "Are you sure?", danger
+			task.delay(3, function() sell.Text, sell.BackgroundColor3 = price, active end)
+			return
+		end
+		asked = 0
+		Action:FireServer("sell", name)
+	end)
+	ownedEntries[name] = {
+		bagCard = bagCard, marketCard = marketCard, store = store, place = place,
+		bagWhere = bagLabel("Where", 50, 22, gray), marketWhere = marketLabel("Where", 50, 22, gray),
+	}
+end
+local function showOwned()
+	local owned, stored = HttpService:JSONDecode(player:GetAttribute("Animals") or "{}"), 0
+	for name, entry in ownedEntries do
+		local count = owned[name] or { 0, 0 }
+		local has = count[1] + count[2] > 0
+		local where = "In zoo: " .. count[1] .. " · Stored: " .. count[2]
+		stored += count[2]
+		entry.bagCard.Visible, entry.marketCard.Visible = has, has
+		entry.bagWhere.Text, entry.marketWhere.Text = where, where
+		entry.store.Visible, entry.place.Visible = count[1] > 0, count[2] > 0
+	end
+	bagNote.Text = "Stored: " .. stored .. "/" .. (if player:GetAttribute("PassInventory") then Config.BigInventorySize else Config.InventorySize)
+	marketNote.Text = "💰 " .. commas(player:GetAttribute("Coins") or 0)
+end
+player:GetAttributeChangedSignal("Animals"):Connect(showOwned)
+player:GetAttributeChangedSignal("Coins"):Connect(showOwned)
+player:GetAttributeChangedSignal("PassInventory"):Connect(showOwned)
+showOwned()
+bagButton.Activated:Connect(function() openWindow(if bagGui.Enabled then nil else bagGui) end)
+marketPrompt.Triggered:Connect(function()
+	if player:GetAttribute("Slot") then openWindow(marketGui) end
+end)
+
+-- Upgrades and coins bought with Robux, from anywhere.
+local upgradesGui, upgradesList, upgradesTitle, upgradesNote = makeWindow("UpgradesUI", "Note", Color3.fromRGB(255, 225, 120))
+upgradesTitle.Text, upgradesNote.Text = "Upgrades", "\u{E002} Shop"
+local function offerCard(item, order, effect)
+	local card, _, buy, label = makeCard(upgradesList, nil, item.name, order)
+	local icon = text("TextLabel", "Icon", 1, card, UDim2.fromOffset(68, 68), white)
+	icon.Position = UDim2.fromOffset(4, 4) icon.BackgroundColor3 = Color3.fromRGB(70, 90, 130) icon.BackgroundTransparency = 0 icon.Text = item.icon
+	label("Effect", 36, 24, gray).Text = effect
+	return card, buy
+end
+-- The price comes from Roblox, because it can change by country.
+local function askPrice(item, infoType, show)
+	if item.id == 0 then return end
+	task.spawn(function()
+		local success, info = pcall(MarketplaceService.GetProductInfoAsync, MarketplaceService, item.id, infoType)
+		if success and info.PriceInRobux then show("\u{E002} " .. commas(info.PriceInRobux)) end
+	end)
+end
+for order, pass in passes do
+	local _, buy = offerCard(pass, order, pass.text .. ", forever")
+	local price = "Buy"
+	local function show()
+		local owns = player:GetAttribute("Pass" .. pass.key)
+		buy.Text = if pass.id == 0 then (if owns then "Test: ON" else "Test: OFF")
+			elseif owns then "Owned"
+			else price
+		buy.BackgroundColor3 = if owns then idle else active
+	end
+	player:GetAttributeChangedSignal("Pass" .. pass.key):Connect(show)
+	show()
+	buy.Activated:Connect(function()
+		if pass.id == 0 then Action:FireServer("testPass", pass.key)
+		elseif not player:GetAttribute("Pass" .. pass.key) then MarketplaceService:PromptGamePassPurchase(player, pass.id) end
+	end)
+	askPrice(pass, Enum.InfoType.GamePass, function(shown) price = shown show() end)
+end
+for order, pack in packs do
+	local card, buy = offerCard(pack, 100 + order, "+" .. commas(pack.coins) .. " coins")
+	buy.BackgroundColor3 = active buy.Text = if pack.id == 0 then "Test: get" else "Buy"
+	buy.Activated:Connect(function() Action:FireServer("buyCoins", pack.key) end)
+	askPrice(pack, Enum.InfoType.Product, function(shown) buy.Text = shown end)
+	-- hidden where paying for random items is not allowed, because coins buy eggs
+	local function showPack() card.Visible = player:GetAttribute("CoinPacks") == true end
+	player:GetAttributeChangedSignal("CoinPacks"):Connect(showPack)
+	showPack()
+end
+player:GetAttributeChangedSignal("CoinPacks"):Connect(showSlot)
+upgradesButton.Activated:Connect(function() openWindow(if upgradesGui.Enabled then nil else upgradesGui) end)
+
+-- Decoration window: opened from the sign of one of the player's own habitats
+local decorGui, decorList, decorTitle, decorNote = makeWindow("DecorUI", "Spots", Color3.fromRGB(255, 170, 210))
+local decorHabitat, decorChanged
+local decorEntries = {}
+for order, decoration in Config.Decorations do
+	local name = decoration.name
+	local card, _, buy, label = makeCard(decorList, "Decorations", name, order)
+	local placed = label("Placed", 36, 26, Color3.fromRGB(190, 200, 215))
+	local remove = secondButton(card, "Remove", danger)
+	remove.Text = "Remove: +" .. math.floor(decoration.price * Config.DecorRefund)
+	buy.Text = "🎟️ " .. commas(decoration.price)
+	buy.Activated:Connect(function() if decorHabitat then Action:FireServer("decorate", name, decorHabitat.Name) end end)
+	remove.Activated:Connect(function() if decorHabitat then Action:FireServer("undecorate", name, decorHabitat.Name) end end)
+	decorEntries[name] = { placed = placed, remove = remove, buy = buy, price = decoration.price }
+end
+local function showDecor()
+	if not decorHabitat then return end
+	local counts, total = {}, 0
+	for _, name in HttpService:JSONDecode(decorHabitat:GetAttribute("Decor") or "{}") do
+		counts[name] = (counts[name] or 0) + 1
+		total += 1
+	end
+	decorTitle.Text = decorHabitat.Name .. " decor"
+	decorNote.Text = "Used: " .. total .. "/" .. Config.DecorPerHabitat
+	for name, entry in decorEntries do
+		local count = counts[name] or 0
+		entry.placed.Text = if count > 0 then "Placed: " .. count else ""
+		entry.remove.Visible = count > 0
+		entry.buy.BackgroundColor3 = if total < Config.DecorPerHabitat and (player:GetAttribute("Tickets") or 0) >= entry.price then active else idle
+	end
+end
+player:GetAttributeChangedSignal("Tickets"):Connect(showDecor)
+local function openDecor(habitat)
+	if decorChanged then decorChanged:Disconnect() end
+	decorHabitat = habitat
+	decorChanged = habitat:GetAttributeChangedSignal("Decor"):Connect(showDecor)
+	showDecor()
+	decorList.CanvasPosition = Vector2.zero
+	openWindow(decorGui)
+end
+-- each player only sees the "Decorate" prompts of their own island
+local islands = workspace.World:WaitForChild("Islands")
+local function setupPrompt(prompt)
+	if not prompt:IsA("ProximityPrompt") or prompt.Name ~= "decorPrompt" then return end
+	local habitat = prompt:FindFirstAncestor("DecorSign").Parent
+	prompt.Enabled = habitat.Parent.Parent:GetAttribute("OwnerId") == player.UserId
+	prompt.Triggered:Connect(function() openDecor(habitat) end)
+end
+islands.DescendantAdded:Connect(setupPrompt)
+for _, item in islands:GetDescendants() do setupPrompt(item) end
+
 task.spawn(function()
 	while true do
 		if restockAt then
@@ -218,21 +440,29 @@ task.spawn(function()
 		-- walking away closes the shop
 		local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
 		if shopGui.Enabled and (not root or (root.Position - shopPart.Position).Magnitude > Config.ShopRange) then shopGui.Enabled = false end
+		if marketGui.Enabled and (not root or (root.Position - marketPart.Position).Magnitude > Config.ShopRange) then marketGui.Enabled = false end
+		local sign = decorHabitat and decorHabitat:FindFirstChild("DecorSign")
+		if decorGui.Enabled and (not root or not sign or (root.Position - sign:GetPivot().Position).Magnitude > Config.DecorRange - 2) then decorGui.Enabled = false end
 		task.wait(0.25)
 	end
 end)
 
 -- Messages and egg odds go under the top edge, below the left column on narrow
--- screens. With the shop open, messages move to the bottom to leave its list free.
+-- screens. With a window open, messages move to the bottom to leave its list free.
 local function placeMessages()
-	local y = if gui.AbsoluteSize.X < 640 then 104 else 40
-	local shopping = shopGui.Enabled
+	local size = gui.AbsoluteSize
+	local y = if size.X < 640 then 113 else 40
+	local shopping = false
+	for _, screen in windows do shopping = shopping or screen.Enabled end
+	-- above the island button, or below it on phones held upright, where the egg odds need the space
+	bagButton.Position = UDim2.new(1, -8, 0.5, if size.X < 640 and size.Y > size.X then 30 else -70)
 	toast.AnchorPoint = Vector2.new(0.5, if shopping then 1 else 0)
 	toast.Position = if shopping then UDim2.new(0.5, 0, 1, -14) else UDim2.new(0.5, 0, 0, y)
-	odds.Position = UDim2.new(0.5, 0, 0, y + 40)
+	odds.Position = UDim2.new(0.5, 0, 0, y + 37)
+	details.Position = UDim2.new(0.5, -2, 0, y + 103)
 end
 gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(placeMessages)
-shopGui:GetPropertyChangedSignal("Enabled"):Connect(placeMessages)
+for _, screen in windows do screen:GetPropertyChangedSignal("Enabled"):Connect(placeMessages) end
 placeMessages()
 
 local token = 0

@@ -1,11 +1,19 @@
 local Players = game:GetService("Players")
 local DataStoreService = game:GetService("DataStoreService")
+local HttpService = game:GetService("HttpService")
+local CollectionService = game:GetService("CollectionService")
 local RS = game:GetService("ReplicatedStorage")
 local Config = require(RS.Shared.Config)
 local Rules = require(script.Parent.Rules)
 local Saves = require(script.Parent.Saves)
+local Visitors = require(script.Parent.Visitors)
+local Wander = require(script.Parent.Wander)
+local Passes = require(script.Parent.Passes)
+local CoinPacks = require(script.Parent.CoinPacks)
 local Notify = RS.Shared.Notify
--- what the client can ask for: "menu", "select" with a save slot, or "buy" with an animal
+-- what the client can ask for: "menu", "select" with a save slot, "buy", "sell",
+-- "store" or "place" with an animal, or "decorate" / "undecorate" with a decoration and a habitat,
+-- "buyCoins" with the key of a coin pack, or "testPass" with the key of a pass (only works in Studio)
 local Action = Instance.new("RemoteEvent") Action.Name = "Action" Action.Parent = RS.Shared
 -- tells the client what each save slot holds, which opens the island menu
 local Slots = Instance.new("RemoteEvent") Slots.Name = "Slots" Slots.Parent = RS.Shared
@@ -14,9 +22,10 @@ local Shop = Instance.new("RemoteEvent") Shop.Name = "Shop" Shop.Parent = RS.Sha
 local World = workspace:WaitForChild("World")
 local Islands, Hub = World.Islands, World.Hub
 local IslandTemplate = game:GetService("ServerStorage").IslandTemplate
-local Animals = RS.Animals
+local Animals, Decorations = RS.Animals, RS.Decorations
 local sellPos = Hub.SellRing.SellZone.Position
 local shopPos = Hub.ExplorerShop.ShopPrompt.Position
+local marketPos = Hub.AnimalMarket.MarketPrompt.Position
 local drops = Instance.new("Folder") drops.Name = "Drops" drops.Parent = workspace
 
 local ok, store = pcall(DataStoreService.GetDataStore, DataStoreService, Config.DataStoreName)
@@ -35,6 +44,24 @@ local function publish(player)
 	player:SetAttribute("Coins", s.coins)
 	player:SetAttribute("Carry", s.carryCount)
 	player:SetAttribute("Units", #s.units)
+	player:SetAttribute("Tickets", s.tickets)
+	player:SetAttribute("Visitors", #s.visitors)
+end
+
+-- What the player owns: name -> { in habitats, in the inventory }
+local function publishAnimals(player)
+	local s = sessions[player]
+	if not s then return end
+	local owned = {}
+	for i, names in { s.units, s.stored } do
+		for _, item in names do
+			local name = if i == 1 then item.name else item
+			owned[name] = owned[name] or { 0, 0 }
+			owned[name][i] += 1
+		end
+	end
+	player:SetAttribute("Animals", HttpService:JSONEncode(owned))
+	publish(player)
 end
 
 -- Animal models live in ReplicatedStorage.Animals and can be replaced there without code changes:
@@ -56,6 +83,9 @@ local function buildUnit(plot, index, name)
 	local text = Instance.new("TextLabel") text.Size = UDim2.fromScale(1, 1) text.BackgroundTransparency = 1
 	text.Text = name .. "\n" .. rarity.name text.TextColor3 = rarity.color text.TextStrokeTransparency = 0.3
 	text.Font = Enum.Font.FredokaOne text.TextScaled = true text.Parent = tag
+	-- clients move the model, so the server tells them where it really is
+	model:SetAttribute("Home", model:GetPivot())
+	CollectionService:AddTag(model, "Animal")
 	model.Parent = plot.Units
 	return model
 end
@@ -66,28 +96,55 @@ local function unitNames(s)
 	return names
 end
 
--- Puts an animal in its habitat. Returns the outcome of Rules.place and the name of a replaced animal.
+-- Puts an animal in its habitat, or in the inventory when the habitat is full.
+-- Returns whether it went to the habitat.
 local function addAnimal(s, name)
-	local outcome, position = Rules.place(unitNames(s), name)
-	if outcome == "full" then return outcome end
-	local habitat = Rules.animals[name].habitat
-	local plot = s.island.Habitats[habitat]
-	local replaced = position and s.units[position]
-	local index = replaced and replaced.index
-	if replaced then
-		replaced.model:Destroy()
-	else
-		local used = {}
-		for _, unit in s.units do
-			if Rules.animals[unit.name].habitat == habitat then used[unit.index] = true end
-		end
-		index = 1
-		while used[index] do index += 1 end
+	if not Rules.hasRoom(unitNames(s), name) then
+		table.insert(s.stored, name)
+		return false
 	end
-	s.units[position or #s.units + 1] = {
-		name = name, index = index, model = buildUnit(plot, index, name), nextDrop = os.clock() + Rules.dropSeconds(name),
-	}
-	return outcome, replaced and replaced.name
+	local plot, now = s.island.Habitats[Rules.animals[name].habitat], workspace:GetServerTimeNow()
+	-- start at the slot farthest from the animals already there
+	local index, best = 1, -1
+	for i = 1, Config.MaxPerHabitat do
+		local nearest = math.huge
+		for _, unit in s.units do
+			if unit.plot == plot then nearest = math.min(nearest, (Wander.at(unit, now) - plot.UnitSlots["Slot" .. i].Position).Magnitude) end
+		end
+		if nearest > best then index, best = i, nearest end
+	end
+	local unit = { name = name, plot = plot, model = buildUnit(plot, index, name), nextDrop = os.clock() + Rules.dropSeconds(name) }
+	Wander.begin(unit, unit.model:GetPivot().Position, now)
+	table.insert(s.units, unit)
+	return true
+end
+
+-- Takes one animal with this name out of its habitat. Returns whether there was one.
+local function removeUnit(s, name)
+	for i = #s.units, 1, -1 do
+		if s.units[i].name == name then
+			s.units[i].model:Destroy()
+			table.remove(s.units, i)
+			return true
+		end
+	end
+	return false
+end
+
+-- Decorations of a habitat: spot number (as text, for saving) -> name. The client reads them from the attribute.
+local function setDecor(s, habitat, spot, name)
+	local plot = s.island.Habitats[habitat]
+	local placed = s.decor[habitat] or {}
+	s.decor[habitat] = placed
+	placed[spot] = name
+	local model = plot.Decor:FindFirstChild(spot)
+	if model then model:Destroy() end
+	if name then
+		model = Decorations[name]:Clone() model.Name = spot
+		model:PivotTo(plot.Floor.CFrame.Rotation + plot.DecorSpots["Spot" .. spot].Position)
+		model.Parent = plot.Decor
+	end
+	plot:SetAttribute("Decor", HttpService:JSONEncode(placed))
 end
 
 local function clearDrops(player)
@@ -135,6 +192,7 @@ local function snapshot(s)
 	return {
 		coins = s.coins, units = unitNames(s),
 		carryCount = s.carryCount, carryValue = s.carryValue,
+		tickets = s.tickets, decor = s.decor, stored = table.clone(s.stored),
 	}
 end
 
@@ -147,7 +205,7 @@ local function allSlots(profile)
 end
 
 local function saveData(profile)
-	return { version = 4, last = profile.last, slots = allSlots(profile), shop = profile.shop }
+	return { version = 6, last = profile.last, slots = allSlots(profile), shop = profile.shop, receipts = profile.receipts }
 end
 
 local function autosave(player, profile)
@@ -164,7 +222,7 @@ local function sendMenu(player)
 	local slots, list = allSlots(profile), {}
 	for i = 1, Config.SaveSlots do
 		local slot = slots[tostring(i)]
-		list[i] = slot and { coins = slot.coins, units = #slot.units } or false
+		list[i] = slot and { coins = slot.coins, units = #slot.units + #(slot.stored or {}) } or false
 	end
 	Slots:FireClient(player, list, profile.last, profile.save.status ~= "ready" and saveOffMessage(profile.save.status) or nil)
 end
@@ -205,23 +263,38 @@ local function selectSlot(player, slot)
 	profile.nextSwitch = os.clock() + 1
 	profile.slots = allSlots(profile) -- keep the island being left
 	clearDrops(player)
+	if previous then Visitors.clear(previous) end
 	for _, plot in island.Habitats:GetChildren() do
-		local folder = plot:FindFirstChild("Units") or Instance.new("Folder")
-		folder.Name = "Units" folder:ClearAllChildren() folder.Parent = plot
+		for _, name in { "Units", "Decor" } do
+			local folder = plot:FindFirstChild(name) or Instance.new("Folder")
+			folder.Name = name folder:ClearAllChildren() folder.Parent = plot
+		end
+		plot:SetAttribute("Decor", nil)
 	end
 	local data = profile.slots[tostring(slot)] or {}
 	local s = {
-		slot = slot, island = island, units = {}, coins = data.coins or Config.StartCoins,
+		slot = slot, island = island, units = {}, stored = {}, coins = data.coins or Config.StartCoins,
 		carryCount = data.carryCount or 0, carryValue = data.carryValue or 0,
+		tickets = data.tickets or 0, decor = {}, visitors = {}, nextVisitor = 0,
 	}
 	for _, saved in data.units or { Config.StarterAnimal } do
 		local name = Rules.fromSave(saved)
 		if name then addAnimal(s, name) end
 	end
+	for _, saved in data.stored or {} do
+		local name = Rules.fromSave(saved)
+		if name then table.insert(s.stored, name) end
+	end
+	for habitat, placed in data.decor or {} do
+		local plot = island.Habitats:FindFirstChild(habitat)
+		for spot, name in placed do
+			if plot and plot.DecorSpots:FindFirstChild("Spot" .. spot) and Rules.decorations[name] then setDecor(s, habitat, spot, name) end
+		end
+	end
 	profile.session, profile.last = s, slot
 	sessions[player] = s
 	island.Entry.Board.Sign.Text.Text = player.DisplayName .. "'s Island " .. slot
-	publish(player)
+	publishAnimals(player)
 	player:SetAttribute("Slot", slot)
 	Notify:FireClient(player, if profile.save.status ~= "ready" then saveOffMessage(profile.save.status)
 		elseif previous then "Now playing Island " .. slot
@@ -243,7 +316,7 @@ local function startSession(player)
 		coins = data.coins, units = data.units,
 		carryCount = data.carryCount, carryValue = data.carryValue,
 	} else nil }
-	profiles[player] = { save = saveSession, slots = slots, last = data.last or 1, shop = data.shop or {}, nextSwitch = 0 }
+	profiles[player] = { save = saveSession, slots = slots, last = data.last or 1, shop = data.shop or {}, receipts = data.receipts or {}, nextSwitch = 0 }
 	sendShop(player)
 	sendMenu(player)
 end
@@ -264,10 +337,43 @@ local function onLeave(player)
 	-- free the island first: the final save can take a while
 	profiles[player], sessions[player] = nil, nil
 	clearDrops(player)
-	if profile.session then removeIsland(profile.session.island) end
+	if profile.session then
+		Visitors.clear(profile.session)
+		removeIsland(profile.session.island)
+	end
 	pending += 1
 	saves:save(profile.save, function() return saveData(profile) end, true)
 	pending -= 1
+end
+
+local function inventorySize(player)
+	return if Passes.has(player, "Inventory") then Config.BigInventorySize else Config.InventorySize
+end
+
+-- Gives a coin pack bought with Robux. Yields, and returns whether it is saved. Each purchase is
+-- remembered, so a receipt that Roblox repeats does not pay twice.
+local function giveCoins(player, pack, purchaseId)
+	while player.Parent and not closing and not sessions[player] do task.wait(0.5) end -- still choosing an island
+	local profile, s = profiles[player], sessions[player]
+	if not profile or not s or profile.save.status ~= "ready" then return false end
+	if not table.find(profile.receipts, purchaseId) then
+		table.insert(profile.receipts, purchaseId)
+		if #profile.receipts > 100 then table.remove(profile.receipts, 1) end
+		s.coins += pack.coins
+		Notify:FireClient(player, "+" .. pack.coins .. " coins. Thank you!")
+		publish(player)
+	end
+	return saves:save(profile.save, function() return saveData(profile) end)
+end
+
+local function buyCoins(player, key)
+	local profile = profiles[player]
+	if not profile or not profile.session then return end
+	if profile.save.status ~= "ready" then
+		Notify:FireClient(player, saveOffMessage(profile.save.status))
+		return
+	end
+	CoinPacks.prompt(player, key)
 end
 
 local function pay(player, s, cost)
@@ -279,57 +385,147 @@ local function pay(player, s, cost)
 	return true
 end
 
-local function announce(player, text, outcome, replaced)
-	if outcome == "swapped" then text ..= " It replaced your " .. replaced end
+local function isNear(player, position)
+	local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+	return root ~= nil and (root.Position - position).Magnitude <= Config.ShopRange
+end
+
+-- Adds a new animal, which the caller checked fits somewhere, and tells the player.
+local function receive(player, s, name, text)
+	if not addAnimal(s, name) then text ..= " It is in your inventory: the " .. Rules.animals[name].habitat .. " is full" end
 	Notify:FireClient(player, text)
+	publishAnimals(player)
 end
 
 local function buyAnimal(player, name)
 	local profile, s = profiles[player], sessions[player]
 	if not s or type(name) ~= "string" or not Rules.animals[name] then return end
-	local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
-	if not root or (root.Position - shopPos).Magnitude > Config.ShopRange then return end
+	if not isNear(player, shopPos) then return end
 	if (stockLeft(profile)[name] or 0) < 1 then
 		Notify:FireClient(player, name .. " is out of stock")
 		sendShop(player)
 		return
 	end
-	if Rules.place(unitNames(s), name) == "full" then
-		Notify:FireClient(player, "Your " .. Rules.animals[name].habitat .. " is full of equal or better animals")
+	if #s.stored >= inventorySize(player) and not Rules.hasRoom(unitNames(s), name) then
+		Notify:FireClient(player, "Your inventory is full: sell an animal first")
 		return
 	end
 	if not pay(player, s, Rules.price(name)) then return end
 	local bought = profile.shop.bought
 	bought[name] = (bought[name] or 0) + 1
-	announce(player, "New animal: " .. name .. "!", addAnimal(s, name))
-	publish(player)
+	receive(player, s, name, "New animal: " .. name .. "!")
 	sendShop(player)
+end
+
+local function storeAnimal(player, name)
+	local s = sessions[player]
+	if not s or type(name) ~= "string" then return end
+	if #s.stored >= inventorySize(player) then
+		Notify:FireClient(player, "Your inventory is full: sell an animal first")
+	elseif removeUnit(s, name) then
+		table.insert(s.stored, name)
+		publishAnimals(player)
+	end
+end
+
+local function placeAnimal(player, name)
+	local s = sessions[player]
+	local position = s and table.find(s.stored, name)
+	if not position then return end
+	if not Rules.hasRoom(unitNames(s), name) then
+		Notify:FireClient(player, "Your " .. Rules.animals[name].habitat .. " is full: store or sell one first")
+		return
+	end
+	table.remove(s.stored, position)
+	addAnimal(s, name)
+	publishAnimals(player)
+end
+
+-- Sells from the inventory first, so the zoo only changes when it has to.
+local function sellAnimal(player, name)
+	local s = sessions[player]
+	if not s or type(name) ~= "string" or not Rules.animals[name] or not isNear(player, marketPos) then return end
+	if #s.units + #s.stored <= 1 then -- without animals there is no way to earn coins
+		Notify:FireClient(player, "You can not sell your last animal")
+		return
+	end
+	local position = table.find(s.stored, name)
+	if position then table.remove(s.stored, position)
+	elseif not removeUnit(s, name) then return end
+	s.coins += Rules.sellPrice(name)
+	Notify:FireClient(player, "Sold " .. name .. " for " .. Rules.sellPrice(name) .. " coins")
+	publishAnimals(player)
+end
+
+-- The session of a player who can decorate this habitat now: their own, and close to its sign.
+local function decorating(player, name, habitat)
+	local s = sessions[player]
+	if not s or type(name) ~= "string" or type(habitat) ~= "string" or not Rules.decorations[name] then return end
+	local plot = s.island.Habitats:FindFirstChild(habitat)
+	local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+	if not plot or not root or (root.Position - plot.DecorSign.Board.Position).Magnitude > Config.DecorRange then return end
+	return s, s.decor[habitat] or {}
+end
+
+local function decorate(player, name, habitat)
+	local s, placed = decorating(player, name, habitat)
+	if not s then return end
+	local spot
+	for i = Config.DecorPerHabitat, 1, -1 do
+		if not placed[tostring(i)] then spot = tostring(i) end
+	end
+	local missing = Rules.decorations[name].price - s.tickets
+	if not spot then
+		Notify:FireClient(player, "Your " .. habitat .. " has no room for more decorations")
+	elseif missing > 0 then
+		Notify:FireClient(player, "You need " .. missing .. " more tickets")
+	else
+		s.tickets -= Rules.decorations[name].price
+		setDecor(s, habitat, spot, name)
+		Notify:FireClient(player, name .. " placed in your " .. habitat)
+		publish(player)
+	end
+end
+
+local function undecorate(player, name, habitat)
+	local s, placed = decorating(player, name, habitat)
+	if not s then return end
+	for i = Config.DecorPerHabitat, 1, -1 do -- the last one placed first
+		if placed[tostring(i)] == name then
+			setDecor(s, habitat, tostring(i), nil)
+			s.tickets += Rules.refund(name)
+			Notify:FireClient(player, name .. " removed: +" .. Rules.refund(name) .. " tickets")
+			publish(player)
+			return
+		end
+	end
 end
 
 local function buyEgg(player)
 	local s = sessions[player]
-	if not s or not pay(player, s, Config.EggPrice) then return end
+	if not s then return end
+	if #s.stored >= inventorySize(player) then
+		Notify:FireClient(player, "Your inventory is full: sell an animal first")
+		return
+	end
+	if not pay(player, s, Config.EggPrice) then return end
 	local tier = Rules.hatch(rng:NextNumber(0, 100))
 	local names = Rules.ofRarity(tier)
-	rng:Shuffle(names)
-	-- of the animals with this rarity, prefer one that has room
-	local pick = names[1]
-	for _, wanted in { "swapped", "added" } do
-		for _, name in names do
-			if Rules.place(unitNames(s), name) == wanted then pick = name break end
-		end
-	end
-	local text = "Hatched: " .. pick .. " (" .. Config.Rarities[tier].name .. ")!"
-	local outcome, replaced = addAnimal(s, pick)
-	if outcome == "full" then text ..= " Its habitat is full of equal or better animals" end
-	announce(player, text, outcome, replaced)
-	publish(player)
+	local pick = names[rng:NextInteger(1, #names)] -- all the same odds, as the player's odds list says
+	receive(player, s, pick, "Hatched: " .. pick .. " (" .. Config.Rarities[tier].name .. ")!")
 end
 
-Action.OnServerEvent:Connect(function(player, action, value)
+Action.OnServerEvent:Connect(function(player, action, value, habitat)
 	if action == "menu" then sendMenu(player)
 	elseif action == "select" then selectSlot(player, value)
-	elseif action == "buy" then buyAnimal(player, value) end
+	elseif action == "buy" then buyAnimal(player, value)
+	elseif action == "sell" then sellAnimal(player, value)
+	elseif action == "store" then storeAnimal(player, value)
+	elseif action == "place" then placeAnimal(player, value)
+	elseif action == "decorate" then decorate(player, value, habitat)
+	elseif action == "undecorate" then undecorate(player, value, habitat)
+	elseif action == "buyCoins" then buyCoins(player, value)
+	elseif action == "testPass" then Passes.test(player, value) end
 end)
 
 local function addPrompt(part, name, objectText, actionText)
@@ -342,6 +538,10 @@ end
 addPrompt(Hub.EggStore.BuyPrompt, "eggPrompt", "Animal Egg", "Hatch: " .. Config.EggPrice .. " coins").Triggered:Connect(buyEgg)
 addPrompt(Hub.ExplorerShop.ShopPrompt, "shopPrompt", "Explorer Shop", "Open") -- the client opens the list
 
+addPrompt(Hub.AnimalMarket.MarketPrompt, "marketPrompt", "Animal Market", "Sell animals") -- the client opens the list
+
+Passes.start()
+CoinPacks.start(giveCoins)
 Players.PlayerAdded:Connect(onJoin)
 Players.PlayerRemoving:Connect(onLeave)
 for _, player in Players:GetPlayers() do task.spawn(onJoin, player) end
@@ -357,11 +557,13 @@ local function makeDrop(player, unit)
 		if d:GetAttribute("OwnerId") == player.UserId then count += 1 end
 	end
 	if count >= Config.MaxDropsPerPlot then return end
-	local pos = unit.model:GetPivot() * CFrame.new(rng:NextNumber(-3, 3), 1, rng:NextNumber(-5.5, -3.5))
+	local angle = rng:NextNumber(0, 2 * math.pi)
+	local pos = Wander.at(unit, workspace:GetServerTimeNow()) + Vector3.new(math.cos(angle), 0, math.sin(angle)) * rng:NextNumber(2.5, 4) + Vector3.yAxis
 	local d = Instance.new("Part") d.Name = "Berry" d.Shape = Enum.PartType.Ball d.Size = Vector3.one * 1.4
-	d.Position = pos.Position d.Anchored = true d.CanCollide = false d.Material = Enum.Material.Neon
+	d.Position = pos d.Anchored = true d.CanCollide = false d.Material = Enum.Material.Neon
 	d.Color = Config.Rarities[Rules.animals[unit.name].rarity].color
 	d:SetAttribute("OwnerId", player.UserId)
+	d:SetAttribute("Born", os.clock())
 	d:SetAttribute("Value", Rules.berryValue(unit.name))
 	d.Parent = drops
 end
@@ -378,22 +580,40 @@ while true do
 				makeDrop(player, unit)
 			end
 		end
+		Wander.update(s.units, workspace:GetServerTimeNow())
+		local earned, visited = Visitors.update(s, unitNames(s))
+		if visited then
+			s.tickets += if Passes.has(player, "Tickets") then earned * 2 else earned
+			publish(player)
+		end
 		local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
 		local humanoid = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
-		if not root or not humanoid or humanoid.Health <= 0 then continue end
+		local here = if root and humanoid and humanoid.Health > 0 then root.Position else nil
+		if here then
+			-- set here, so it also covers respawns and passes that start or end while playing
+			local speed = if Passes.has(player, "Speed") then Config.FastWalkSpeed else Config.WalkSpeed
+			if humanoid.WalkSpeed ~= speed then humanoid.WalkSpeed = speed end
+		end
 		local changed = false
+		local limit = if Passes.has(player, "Bag") then Config.BigCarryLimit else Config.CarryLimit
+		local autoCollect = Passes.has(player, "Collect")
 		for _, d in drops:GetChildren() do
-			if s.carryCount >= Config.CarryLimit then break end
-			if d:GetAttribute("OwnerId") == player.UserId and flat(d.Position, root.Position) <= Config.PickupRadius then
+			if s.carryCount >= limit or not here and not autoCollect then break end
+			if d:GetAttribute("OwnerId") ~= player.UserId then continue end
+			if here and flat(d.Position, here) <= Config.PickupRadius
+				or autoCollect and os.clock() - d:GetAttribute("Born") >= Config.AutoCollectSeconds then
 				s.carryCount += 1
 				s.carryValue += d:GetAttribute("Value")
 				d:Destroy()
 				changed = true
 			end
 		end
-		if s.carryCount > 0 and flat(sellPos, root.Position) <= Config.SellRadius then
-			s.coins += s.carryValue
-			Notify:FireClient(player, "Sold " .. s.carryCount .. " berries for " .. s.carryValue .. " coins")
+		if here and s.carryCount > 0 and flat(sellPos, here) <= Config.SellRadius then
+			-- only berries count double: refunds would make buying and selling free
+			local double = Passes.has(player, "Coins")
+			local earnings = if double then s.carryValue * 2 else s.carryValue
+			s.coins += earnings
+			Notify:FireClient(player, "Sold " .. s.carryCount .. " berries for " .. earnings .. " coins" .. (if double then " (x2)" else ""))
 			s.carryCount, s.carryValue = 0, 0
 			changed = true
 		end
