@@ -4,7 +4,13 @@ return {
 	-- The server size must not be larger than this list.
 	IslandAngles = { 0, 180, 60, 240, 120, 300 },
 	HubRadius = 54,
-	MaxPerHabitat = 9,     -- same as the slots in each habitat
+	MaxPerHabitat = 9,     -- before making the habitat bigger
+	-- Coins to make a habitat bigger, once per price, at its sign. Each time adds the three things below.
+	-- The islands next to each other leave room for 15 studs in total.
+	Expansions = { 10000, 75000, 500000 },
+	ExpandAnimals = 2,     -- room in that habitat
+	ExpandBerries = 5,     -- in the basket and on the ground
+	ExpandDepth = 5,       -- studs towards the sea
 	InventorySize = 50,    -- animals kept out of the habitats
 	AnimalRefund = 0.5,    -- part of the shop price paid when selling an animal
 	StartCoins = 100,
@@ -16,15 +22,15 @@ return {
 	SellRadius = 9,
 	-- Old saves point to positions in this list: add new rarities at the end only.
 	-- chance: egg odds in %, add up to 100 | value: coins per berry | seconds: time between berries
-	-- appeal: how much it helps to attract visitors | tickets: what a visitor pays to see it
+	-- points: what it adds to the zoo level | tickets: what a visitor pays to see it
 	-- price: shop price | stock: % chance to be in the shop | most: largest stock per player
 	Rarities = {
-		{ name = "Common", chance = 60, value = 1, seconds = 6, price = 30, stock = 60, most = 4, appeal = 1, tickets = 1, color = Color3.fromRGB(60, 200, 185) },
-		{ name = "Uncommon", chance = 27, value = 4, seconds = 5, price = 150, stock = 35, most = 3, appeal = 2, tickets = 2, color = Color3.fromRGB(110, 210, 80) },
-		{ name = "Rare", chance = 9.7, value = 15, seconds = 4, price = 800, stock = 18, most = 2, appeal = 4, tickets = 3, color = Color3.fromRGB(70, 150, 235) },
-		{ name = "Epic", chance = 2.8, value = 55, seconds = 3, price = 6000, stock = 7, most = 1, appeal = 7, tickets = 5, color = Color3.fromRGB(175, 95, 235) },
-		{ name = "Legendary", chance = 0.45, value = 200, seconds = 2.5, price = 45000, stock = 3, most = 1, appeal = 12, tickets = 8, color = Color3.fromRGB(255, 190, 50) },
-		{ name = "Ultra Special", chance = 0.05, value = 750, seconds = 2, price = 300000, stock = 0.7, most = 1, appeal = 20, tickets = 12, color = Color3.fromRGB(255, 90, 160) },
+		{ name = "Common", chance = 60, value = 1, seconds = 6, price = 30, stock = 60, most = 4, points = 1, tickets = 1, color = Color3.fromRGB(60, 200, 185) },
+		{ name = "Uncommon", chance = 27, value = 4, seconds = 5, price = 150, stock = 35, most = 3, points = 2, tickets = 2, color = Color3.fromRGB(110, 210, 80) },
+		{ name = "Rare", chance = 9.7, value = 15, seconds = 4, price = 800, stock = 18, most = 2, points = 4, tickets = 3, color = Color3.fromRGB(70, 150, 235) },
+		{ name = "Epic", chance = 2.8, value = 55, seconds = 3, price = 6000, stock = 7, most = 1, points = 7, tickets = 5, color = Color3.fromRGB(175, 95, 235) },
+		{ name = "Legendary", chance = 0.45, value = 200, seconds = 2.5, price = 45000, stock = 3, most = 1, points = 12, tickets = 8, color = Color3.fromRGB(255, 190, 50) },
+		{ name = "Ultra Special", chance = 0.05, value = 750, seconds = 2, price = 300000, stock = 0.7, most = 1, points = 20, tickets = 12, color = Color3.fromRGB(255, 90, 160) },
 	},
 	-- name: also the name of its model in ReplicatedStorage.Animals, and what saves store: after
 	-- a rename, add the old name to RenamedAnimals.
@@ -55,28 +61,40 @@ return {
 		{ name = "Narwhal", rarity = 6, habitat = "Beach", dropTime = 1.1, value = 1.1 },
 	},
 	RenamedAnimals = { Aggy = "Alligator" }, -- old name in saves = new name
-	-- Visitors at the same time = BaseVisitors + total appeal / AppealPerVisitor, up to MaxVisitors.
-	BaseVisitors = 2,
-	AppealPerVisitor = 4,
-	MaxVisitors = 20,
+	-- Zoo level: the points of the animals in habitats plus the points of the decorations. It is not
+	-- saved: it is worked out from what the island has, so these numbers can change at any time.
+	-- points: needed for the level | visitors: at the same time
+	-- luck: multiplies the chance of every rarity above Common to be in the shop (not in the egg)
+	Levels = {
+		{ points = 0, visitors = 3, luck = 1 },
+		{ points = 6, visitors = 5, luck = 1.25 },
+		{ points = 20, visitors = 7, luck = 1.5 },
+		{ points = 45, visitors = 9, luck = 1.75 },
+		{ points = 90, visitors = 11, luck = 2 },
+		{ points = 160, visitors = 13, luck = 2.25 },
+		{ points = 270, visitors = 15, luck = 2.5 },
+		{ points = 420, visitors = 17, luck = 2.75 },
+		{ points = 620, visitors = 19, luck = 3 },
+		{ points = 900, visitors = 21, luck = 3.25 },
+	},
 	VisitStops = 3,        -- habitats seen in one visit
 	VisitSeconds = 5,      -- time looking at each habitat
 	VisitorSpeed = 9,
 	-- Bought with tickets, for any habitat. name: also its model in ReplicatedStorage.Decorations
-	-- and what saves store, so do not rename.
+	-- and what saves store, so do not rename. points: what it adds to the zoo level.
 	Decorations = {
-		{ name = "Flower Bed", price = 15 },
-		{ name = "Park Bench", price = 25 },
-		{ name = "Lamp Post", price = 40 },
-		{ name = "Mushroom Ring", price = 70 },
-		{ name = "Bird Bath", price = 120 },
-		{ name = "Log Arch", price = 200 },
-		{ name = "Balloon Stand", price = 350 },
-		{ name = "Tiki Totem", price = 600 },
-		{ name = "Stone Fountain", price = 1000 },
-		{ name = "Topiary Elephant", price = 1800 },
-		{ name = "Crystal Cluster", price = 3000 },
-		{ name = "Golden Paw Statue", price = 6000 },
+		{ name = "Flower Bed", price = 15, points = 1 },
+		{ name = "Park Bench", price = 25, points = 2 },
+		{ name = "Lamp Post", price = 40, points = 2 },
+		{ name = "Mushroom Ring", price = 70, points = 3 },
+		{ name = "Bird Bath", price = 120, points = 4 },
+		{ name = "Log Arch", price = 200, points = 5 },
+		{ name = "Balloon Stand", price = 350, points = 7 },
+		{ name = "Tiki Totem", price = 600, points = 9 },
+		{ name = "Stone Fountain", price = 1000, points = 12 },
+		{ name = "Topiary Elephant", price = 1800, points = 16 },
+		{ name = "Crystal Cluster", price = 3000, points = 20 },
+		{ name = "Golden Paw Statue", price = 6000, points = 28 },
 	},
 	DecorPerHabitat = 8,   -- same as the DecorSpots in each habitat
 	DecorRefund = 0.5,     -- part of the price given back when removing one

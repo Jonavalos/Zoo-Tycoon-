@@ -19,12 +19,18 @@ function Rules.price(name)
 	return Config.Rarities[Rules.animals[name].rarity].price
 end
 
--- how many visitors these animals attract at the same time
-function Rules.visitors(names)
-	if #names == 0 then return 0 end
-	local appeal = 0
-	for _, name in names do appeal += Config.Rarities[Rules.animals[name].rarity].appeal end
-	return math.min(Config.MaxVisitors, Config.BaseVisitors + math.floor(appeal / Config.AppealPerVisitor))
+-- Zoo level, with the points of the animals in habitats and those of the decorations
+-- (habitat -> spot -> name).
+function Rules.level(names, decor)
+	local fromAnimals, fromDecor, level = 0, 0, 1
+	for _, name in names do fromAnimals += Config.Rarities[Rules.animals[name].rarity].points end
+	for _, placed in decor do
+		for _, name in placed do fromDecor += Rules.decorations[name].points end
+	end
+	for i, step in Config.Levels do
+		if fromAnimals + fromDecor >= step.points then level = i end
+	end
+	return level, fromAnimals, fromDecor
 end
 
 function Rules.tickets(name)
@@ -58,14 +64,16 @@ function Rules.hatch(roll)
 end
 
 -- Shop stock of a period: name -> amount for each player. The period is the
--- random seed, so every server shows the same animals.
-function Rules.stock(period)
+-- random seed, so every server shows the same animals. A higher zoo level only
+-- adds animals: the ones a lower level sees are always there too.
+function Rules.stock(period, level)
 	local rng, stock, commons = Random.new(period), {}, false
 	for _, animal in Config.Animals do
 		local rarity = Config.Rarities[animal.rarity]
 		-- always roll both numbers, so one animal does not change the next
 		local roll, amount = rng:NextNumber(0, 100), rng:NextInteger(1, rarity.most)
-		if roll < rarity.stock then
+		local luck = if animal.rarity == 1 then 1 else Config.Levels[level].luck
+		if roll < rarity.stock * luck then
 			stock[animal.name] = amount
 			commons = commons or animal.rarity == 1
 		end
@@ -77,13 +85,14 @@ function Rules.stock(period)
 	return stock
 end
 
--- Whether the habitat of an animal has room, given the names already placed.
-function Rules.hasRoom(names, name)
-	local count = 0
+-- Whether the habitat of an animal has room, given the names already placed
+-- and how many times each habitat was made bigger.
+function Rules.hasRoom(names, name, sizes)
+	local habitat, count = Rules.animals[name].habitat, 0
 	for _, other in names do
-		if Rules.animals[other].habitat == Rules.animals[name].habitat then count += 1 end
+		if Rules.animals[other].habitat == habitat then count += 1 end
 	end
-	return count < Config.MaxPerHabitat
+	return count < Config.MaxPerHabitat + (sizes[habitat] or 0) * Config.ExpandAnimals
 end
 
 -- Current name of a saved animal, or nil if it no longer exists.

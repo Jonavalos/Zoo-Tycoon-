@@ -8,11 +8,13 @@ local Rules = require(script.Parent.Rules)
 local Saves = require(script.Parent.Saves)
 local Visitors = require(script.Parent.Visitors)
 local Wander = require(script.Parent.Wander)
+local Expand = require(script.Parent.Expand)
 local Passes = require(script.Parent.Passes)
 local CoinPacks = require(script.Parent.CoinPacks)
 local Notify = RS.Shared.Notify
 -- what the client can ask for: "menu", "select" with a save slot, "buy", "sell",
 -- "store" or "place" with an animal, or "decorate" / "undecorate" with a decoration and a habitat,
+-- "expand" with the size a habitat has now and the habitat,
 -- "buyCoins" with the key of a coin pack, or "testPass" with the key of a pass (only works in Studio)
 local Action = Instance.new("RemoteEvent") Action.Name = "Action" Action.Parent = RS.Shared
 -- tells the client what each save slot holds, which opens the island menu
@@ -48,6 +50,31 @@ local function publish(player)
 	player:SetAttribute("Visitors", #s.visitors)
 end
 
+local function unitNames(s)
+	local names = {}
+	for i, unit in s.units do names[i] = unit.name end
+	return names
+end
+
+local sendShop -- a new level changes the shop
+
+-- Works out the zoo level again. Call it after any change to the animals in habitats or the decorations.
+local function updateLevel(player)
+	local s = sessions[player]
+	local before = s.level
+	local level, fromAnimals, fromDecor = Rules.level(unitNames(s), s.decor)
+	s.level = level
+	player:SetAttribute("AnimalPoints", fromAnimals)
+	player:SetAttribute("DecorPoints", fromDecor)
+	player:SetAttribute("Level", level)
+	if level == before then return end
+	s.island.Entry.Board.Sign.Text.Text = player.DisplayName .. "'s Island " .. s.slot .. "\n⭐ Level " .. level
+	sendShop(player)
+	if before and level > before then
+		Notify:FireClient(player, "⭐ Zoo level " .. level .. "!\nMore visitors, better shop animals", true)
+	end
+end
+
 -- What the player owns: name -> { in habitats, in the inventory }
 local function publishAnimals(player)
 	local s = sessions[player]
@@ -61,16 +88,16 @@ local function publishAnimals(player)
 		end
 	end
 	player:SetAttribute("Animals", HttpService:JSONEncode(owned))
+	updateLevel(player)
 	publish(player)
 end
 
 -- Animal models live in ReplicatedStorage.Animals and can be replaced there without code changes:
 -- pivot on the ground, facing forward (-Z).
-local function buildUnit(plot, index, name)
+local function buildUnit(plot, position, name)
 	local rarity = Config.Rarities[Rules.animals[name].rarity]
-	local slot = plot.UnitSlots["Slot" .. index]
 	local model = Animals[name]:Clone()
-	model:PivotTo(CFrame.lookAt(slot.Position, slot.Position + plot.Floor.CFrame.LookVector))
+	model:PivotTo(CFrame.lookAt(position, position + plot.Floor.CFrame.LookVector))
 	for _, p in model:GetDescendants() do
 		if p:IsA("BasePart") then p.Anchored = true p.CanCollide = false end
 	end
@@ -90,30 +117,24 @@ local function buildUnit(plot, index, name)
 	return model
 end
 
-local function unitNames(s)
-	local names = {}
-	for i, unit in s.units do names[i] = unit.name end
-	return names
-end
-
 -- Puts an animal in its habitat, or in the inventory when the habitat is full.
 -- Returns whether it went to the habitat.
 local function addAnimal(s, name)
-	if not Rules.hasRoom(unitNames(s), name) then
+	if not Rules.hasRoom(unitNames(s), name, s.sizes) then
 		table.insert(s.stored, name)
 		return false
 	end
 	local plot, now = s.island.Habitats[Rules.animals[name].habitat], workspace:GetServerTimeNow()
-	-- start at the slot farthest from the animals already there
-	local index, best = 1, -1
-	for i = 1, Config.MaxPerHabitat do
+	-- start at the place farthest from the animals already there
+	local start, best = nil, -1
+	for _, place in Wander.starts(plot) do
 		local nearest = math.huge
 		for _, unit in s.units do
-			if unit.plot == plot then nearest = math.min(nearest, (Wander.at(unit, now) - plot.UnitSlots["Slot" .. i].Position).Magnitude) end
+			if unit.plot == plot then nearest = math.min(nearest, (Wander.at(unit, now) - place).Magnitude) end
 		end
-		if nearest > best then index, best = i, nearest end
+		if nearest > best then start, best = place, nearest end
 	end
-	local unit = { name = name, plot = plot, model = buildUnit(plot, index, name), nextDrop = os.clock() + Rules.dropSeconds(name) }
+	local unit = { name = name, plot = plot, model = buildUnit(plot, start, name), nextDrop = os.clock() + Rules.dropSeconds(name) }
 	Wander.begin(unit, unit.model:GetPivot().Position, now)
 	table.insert(s.units, unit)
 	return true
@@ -192,7 +213,7 @@ local function snapshot(s)
 	return {
 		coins = s.coins, units = unitNames(s),
 		carryCount = s.carryCount, carryValue = s.carryValue,
-		tickets = s.tickets, decor = s.decor, stored = table.clone(s.stored),
+		tickets = s.tickets, decor = s.decor, stored = table.clone(s.stored), sizes = s.sizes,
 	}
 end
 
@@ -205,7 +226,7 @@ local function allSlots(profile)
 end
 
 local function saveData(profile)
-	return { version = 6, last = profile.last, slots = allSlots(profile), shop = profile.shop, receipts = profile.receipts }
+	return { version = 7, last = profile.last, slots = allSlots(profile), shop = profile.shop, receipts = profile.receipts }
 end
 
 local function autosave(player, profile)
@@ -235,14 +256,14 @@ end
 local function stockLeft(profile)
 	local period = shopPeriod()
 	if profile.shop.period ~= period then profile.shop = { period = period, bought = {} } end
-	local stock = Rules.stock(period)
+	local stock = Rules.stock(period, if profile.session then profile.session.level else 1)
 	for name, amount in profile.shop.bought do
 		if stock[name] then stock[name] = math.max(0, stock[name] - amount) end
 	end
 	return stock
 end
 
-local function sendShop(player)
+function sendShop(player)
 	local profile = profiles[player]
 	if not profile then return end
 	local stock = stockLeft(profile)
@@ -264,18 +285,21 @@ local function selectSlot(player, slot)
 	profile.slots = allSlots(profile) -- keep the island being left
 	clearDrops(player)
 	if previous then Visitors.clear(previous) end
+	local data = profile.slots[tostring(slot)] or {}
+	local sizes = {} -- habitat -> how many times it was made bigger
 	for _, plot in island.Habitats:GetChildren() do
+		sizes[plot.Name] = math.min((data.sizes or {})[plot.Name] or 0, #Config.Expansions)
+		Expand.set(plot, sizes[plot.Name])
 		for _, name in { "Units", "Decor" } do
 			local folder = plot:FindFirstChild(name) or Instance.new("Folder")
 			folder.Name = name folder:ClearAllChildren() folder.Parent = plot
 		end
 		plot:SetAttribute("Decor", nil)
 	end
-	local data = profile.slots[tostring(slot)] or {}
 	local s = {
 		slot = slot, island = island, units = {}, stored = {}, coins = data.coins or Config.StartCoins,
 		carryCount = data.carryCount or 0, carryValue = data.carryValue or 0,
-		tickets = data.tickets or 0, decor = {}, visitors = {}, nextVisitor = 0,
+		tickets = data.tickets or 0, decor = {}, sizes = sizes, visitors = {}, nextVisitor = 0,
 	}
 	for _, saved in data.units or { Config.StarterAnimal } do
 		local name = Rules.fromSave(saved)
@@ -293,7 +317,6 @@ local function selectSlot(player, slot)
 	end
 	profile.session, profile.last = s, slot
 	sessions[player] = s
-	island.Entry.Board.Sign.Text.Text = player.DisplayName .. "'s Island " .. slot
 	publishAnimals(player)
 	player:SetAttribute("Slot", slot)
 	Notify:FireClient(player, if profile.save.status ~= "ready" then saveOffMessage(profile.save.status)
@@ -406,7 +429,7 @@ local function buyAnimal(player, name)
 		sendShop(player)
 		return
 	end
-	if #s.stored >= inventorySize(player) and not Rules.hasRoom(unitNames(s), name) then
+	if #s.stored >= inventorySize(player) and not Rules.hasRoom(unitNames(s), name, s.sizes) then
 		Notify:FireClient(player, "Your inventory is full: sell an animal first")
 		return
 	end
@@ -432,8 +455,8 @@ local function placeAnimal(player, name)
 	local s = sessions[player]
 	local position = s and table.find(s.stored, name)
 	if not position then return end
-	if not Rules.hasRoom(unitNames(s), name) then
-		Notify:FireClient(player, "Your " .. Rules.animals[name].habitat .. " is full: store or sell one first")
+	if not Rules.hasRoom(unitNames(s), name, s.sizes) then
+		Notify:FireClient(player, "Your " .. Rules.animals[name].habitat .. " is full: store one, or expand it at its sign")
 		return
 	end
 	table.remove(s.stored, position)
@@ -457,14 +480,39 @@ local function sellAnimal(player, name)
 	publishAnimals(player)
 end
 
--- The session of a player who can decorate this habitat now: their own, and close to its sign.
-local function decorating(player, name, habitat)
+-- The session and habitat of a player who can change this habitat now: their own, and close to its sign.
+local function atSign(player, habitat)
 	local s = sessions[player]
-	if not s or type(name) ~= "string" or type(habitat) ~= "string" or not Rules.decorations[name] then return end
+	if not s or type(habitat) ~= "string" then return end
 	local plot = s.island.Habitats:FindFirstChild(habitat)
 	local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
 	if not plot or not root or (root.Position - plot.DecorSign.Board.Position).Magnitude > Config.DecorRange then return end
+	return s, plot
+end
+
+local function decorating(player, name, habitat)
+	local s = atSign(player, habitat)
+	if not s or type(name) ~= "string" or not Rules.decorations[name] then return end
 	return s, s.decor[habitat] or {}
+end
+
+-- size: the one the player saw, so two quick taps never pay for two
+local function expandHabitat(player, size, habitat)
+	local s, plot = atSign(player, habitat)
+	if not s or size ~= s.sizes[habitat] or not Config.Expansions[size + 1] then return end
+	if not pay(player, s, Config.Expansions[size + 1]) then return end
+	s.sizes[habitat] = size + 1
+	Expand.set(plot, size + 1)
+	for spot, name in s.decor[habitat] or {} do setDecor(s, habitat, spot, name) end -- the spots at the back moved
+	Notify:FireClient(player, "Your " .. habitat .. " is bigger: +" .. Config.ExpandAnimals .. " animals, +" .. Config.ExpandBerries .. " berries")
+	publish(player)
+end
+
+-- Berries added to the basket, and to those that fit on the ground
+local function moreBerries(s)
+	local times = 0
+	for _, size in s.sizes do times += size end
+	return times * Config.ExpandBerries
 end
 
 local function decorate(player, name, habitat)
@@ -483,6 +531,7 @@ local function decorate(player, name, habitat)
 		s.tickets -= Rules.decorations[name].price
 		setDecor(s, habitat, spot, name)
 		Notify:FireClient(player, name .. " placed in your " .. habitat)
+		updateLevel(player)
 		publish(player)
 	end
 end
@@ -495,6 +544,7 @@ local function undecorate(player, name, habitat)
 			setDecor(s, habitat, tostring(i), nil)
 			s.tickets += Rules.refund(name)
 			Notify:FireClient(player, name .. " removed: +" .. Rules.refund(name) .. " tickets")
+			updateLevel(player)
 			publish(player)
 			return
 		end
@@ -524,6 +574,7 @@ Action.OnServerEvent:Connect(function(player, action, value, habitat)
 	elseif action == "place" then placeAnimal(player, value)
 	elseif action == "decorate" then decorate(player, value, habitat)
 	elseif action == "undecorate" then undecorate(player, value, habitat)
+	elseif action == "expand" then expandHabitat(player, value, habitat)
 	elseif action == "buyCoins" then buyCoins(player, value)
 	elseif action == "testPass" then Passes.test(player, value) end
 end)
@@ -551,12 +602,12 @@ game:BindToClose(function()
 	while pending > 0 do task.wait() end
 end)
 
-local function makeDrop(player, unit)
+local function makeDrop(player, unit, most)
 	local count = 0
 	for _, d in drops:GetChildren() do
 		if d:GetAttribute("OwnerId") == player.UserId then count += 1 end
 	end
-	if count >= Config.MaxDropsPerPlot then return end
+	if count >= most then return end
 	local angle = rng:NextNumber(0, 2 * math.pi)
 	local pos = Wander.at(unit, workspace:GetServerTimeNow()) + Vector3.new(math.cos(angle), 0, math.sin(angle)) * rng:NextNumber(2.5, 4) + Vector3.yAxis
 	local d = Instance.new("Part") d.Name = "Berry" d.Shape = Enum.PartType.Ball d.Size = Vector3.one * 1.4
@@ -574,10 +625,11 @@ local lastSave, lastPeriod = os.clock(), shopPeriod()
 while true do
 	task.wait(0.15)
 	for player, s in sessions do
+		local more = moreBerries(s)
 		for _, unit in s.units do
 			if os.clock() >= unit.nextDrop then
 				unit.nextDrop += Rules.dropSeconds(unit.name)
-				makeDrop(player, unit)
+				makeDrop(player, unit, Config.MaxDropsPerPlot + more)
 			end
 		end
 		Wander.update(s.units, workspace:GetServerTimeNow())
@@ -595,7 +647,8 @@ while true do
 			if humanoid.WalkSpeed ~= speed then humanoid.WalkSpeed = speed end
 		end
 		local changed = false
-		local limit = if Passes.has(player, "Bag") then Config.BigCarryLimit else Config.CarryLimit
+		local limit = more + (if Passes.has(player, "Bag") then Config.BigCarryLimit else Config.CarryLimit)
+		player:SetAttribute("CarryLimit", limit)
 		local autoCollect = Passes.has(player, "Collect")
 		for _, d in drops:GetChildren() do
 			if s.carryCount >= limit or not here and not autoCollect then break end

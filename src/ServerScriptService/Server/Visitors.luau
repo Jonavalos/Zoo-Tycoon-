@@ -88,7 +88,7 @@ function Visitors.update(s, names)
 	end
 	if os.clock() >= s.nextVisitor then
 		s.nextVisitor = os.clock() + rng:NextNumber(1.5, 4)
-		if #s.visitors < Rules.visitors(names) then
+		if #names > 0 and #s.visitors < Config.Levels[s.level].visitors then
 			add(s, names)
 			changed = true
 		end

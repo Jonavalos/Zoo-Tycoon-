@@ -33,6 +33,11 @@ local tickets = edge("TextLabel", "Tickets", left, UDim2.fromOffset(8, 33), 24, 
 local carry = edge("TextLabel", "Carry", left, UDim2.fromOffset(8, 60), 24, Color3.fromRGB(150, 240, 220))
 local units = edge("TextLabel", "Units", left, UDim2.fromOffset(8, 87), 24, white) -- animals and visitors
 local restock = edge("TextLabel", "Restock", top, UDim2.new(0.5, 0, 0, 6), 28, Color3.fromRGB(255, 190, 120))
+local levelButton = edge("TextButton", "Level", top, UDim2.new(0.5, 0, 0, 37), 32, Color3.fromRGB(255, 225, 120), 190)
+levelButton.UIPadding.PaddingBottom = UDim.new(0, 9)
+local levelBar = Instance.new("Frame") levelBar.Name = "Bar" levelBar.Position = UDim2.new(0, 0, 1, 2) levelBar.Size = UDim2.new(1, 0, 0, 4)
+levelBar.BackgroundColor3 = Color3.fromRGB(125, 130, 145) levelBar.BorderSizePixel = 0 levelBar.Parent = levelButton
+local levelFill = Instance.new("Frame") levelFill.Name = "Fill" levelFill.BackgroundColor3 = Color3.fromRGB(255, 205, 70) levelFill.BorderSizePixel = 0 levelFill.Parent = levelBar
 local islandButton = edge("TextButton", "Islands", right, UDim2.new(1, -8, 0.5, -20), 44, Color3.fromRGB(150, 220, 255), 110)
 local bagButton = edge("TextButton", "Bag", right, UDim2.new(1, -8, 0.5, -70), 44, Color3.fromRGB(190, 240, 160), 110)
 bagButton.Text = "🎒 Animals"
@@ -53,6 +58,11 @@ local toast = text("TextLabel", "Toast", 1, toastGui, UDim2.new(0.92, 0, 0, 34),
 toast.BackgroundTransparency = 0
 local toastLimit = Instance.new("UISizeConstraint") toastLimit.MaxSize = Vector2.new(320, 34) toastLimit.Parent = toast
 toast.Visible = false
+-- a new zoo level has its own message, so it does not hide what caused it
+local levelUp = text("TextLabel", "LevelUp", 1, toastGui, UDim2.new(0.92, 0, 0, 64), Color3.fromRGB(60, 45, 0))
+levelUp.Visible = false
+levelUp.BackgroundColor3 = Color3.fromRGB(255, 215, 90) levelUp.BackgroundTransparency = 0
+local levelUpLimit = Instance.new("UISizeConstraint") levelUpLimit.MaxSize = Vector2.new(340, 64) levelUpLimit.Parent = levelUp
 
 -- egg odds, shown while the egg prompt is on screen
 local odds = Instance.new("Frame") odds.Name = "Odds" odds.AnchorPoint = top odds.Size = UDim2.new(0.92, 0, 0, 62)
@@ -83,9 +93,13 @@ local active, idle, danger = Color3.fromRGB(40, 150, 90), Color3.fromRGB(70, 75,
 local function refresh()
 	local get = function(n) return player:GetAttribute(n) or 0 end
 	coins.Text = "💰 " .. commas(get("Coins"))
-	carry.Text = "🍒 " .. get("Carry") .. "/" .. (if player:GetAttribute("PassBag") then Config.BigCarryLimit else Config.CarryLimit)
+	carry.Text = "🍒 " .. get("Carry") .. "/" .. (player:GetAttribute("CarryLimit") or Config.CarryLimit)
 	units.Text = "🐾 " .. get("Units") .. "   👥 " .. get("Visitors")
 	tickets.Text = "🎟️ " .. commas(get("Tickets"))
+	local level, points = math.max(1, get("Level")), get("AnimalPoints") + get("DecorPoints")
+	local from, goal = Config.Levels[level].points, Config.Levels[level + 1]
+	levelButton.Text = "⭐ Level " .. level .. " · " .. (if goal then points .. "/" .. goal.points else "MAX")
+	levelFill.Size = UDim2.fromScale(if goal then (points - from) / (goal.points - from) else 1, 1)
 end
 player.AttributeChanged:Connect(refresh)
 refresh()
@@ -121,7 +135,7 @@ end
 
 local function showSlot()
 	local slot = player:GetAttribute("Slot")
-	for _, item in { coins, tickets, carry, units, restock, islandButton, bagButton } do item.Visible = slot ~= nil end
+	for _, item in { coins, tickets, carry, units, restock, levelButton, islandButton, bagButton } do item.Visible = slot ~= nil end
 	upgradesButton.Visible = slot ~= nil and (#passes > 0 or #packs > 0 and player:GetAttribute("CoinPacks") == true)
 	islandButton.Text = "🏝️ Island " .. tostring(slot)
 	if slot then menu.Visible = false refresh() end
@@ -189,6 +203,29 @@ for order, animal in Config.Animals do
 end
 details.Activated:Connect(function() openWindow(oddsGui) end)
 
+-- Zoo level: where the points come from and what the next level gives
+local levelGui, levelList, levelTitle, levelNote = makeWindow("LevelUI", "Points", Color3.fromRGB(255, 225, 120))
+local levelRows = {}
+for order, name in { "Next", "Animals", "Decorations", "Visitors", "Shop", "Help" } do
+	levelRows[name] = text("TextLabel", name, order, levelList, UDim2.new(1, -10, 0, if name == "Help" then 56 else 34), if name == "Next" then Color3.fromRGB(255, 225, 120) else white)
+end
+levelRows.Help.Text = "Rarer animals and better decorations give more points. Stored animals do not count."
+local function showLevel()
+	local level, fromAnimals, fromDecor = player:GetAttribute("Level") or 1, player:GetAttribute("AnimalPoints") or 0, player:GetAttribute("DecorPoints") or 0
+	local now, goal = Config.Levels[level], Config.Levels[level + 1]
+	local function change(key, prefix) return prefix .. now[key] .. (if goal then "  (next level: " .. prefix .. goal[key] .. ")" else "") end
+	levelTitle.Text = "Zoo level " .. level
+	levelNote.Text = "⭐ " .. commas(fromAnimals + fromDecor) .. " points"
+	levelRows.Next.Text = if goal then commas(goal.points - fromAnimals - fromDecor) .. " more points for level " .. level + 1 else "You reached the highest level!"
+	levelRows.Animals.Text = "🐾 From animals: " .. commas(fromAnimals)
+	levelRows.Decorations.Text = "🌷 From decorations: " .. commas(fromDecor)
+	levelRows.Visitors.Text = "👥 Visitors at once: " .. change("visitors", "")
+	levelRows.Shop.Text = "🛒 Better animals in the shop: " .. change("luck", "x")
+end
+for _, name in { "Level", "AnimalPoints", "DecorPoints" } do player:GetAttributeChangedSignal(name):Connect(showLevel) end
+showLevel()
+levelButton.Activated:Connect(function() openWindow(if levelGui.Enabled then nil else levelGui) end)
+
 -- The photo is the item's own model, so it follows any change to the model.
 local function photo(folder, name, parent)
 	local view = Instance.new("ViewportFrame") view.Name = "Photo" view.Size = UDim2.fromOffset(68, 68) view.Position = UDim2.fromOffset(4, 4)
@@ -236,7 +273,7 @@ local entries = {}
 for order, animal in Config.Animals do
 	local rarity = Config.Rarities[animal.rarity]
 	local card, picture, buy, label = makeCard(list, "Animals", animal.name, order)
-	label("Rarity", 30, 22, rarity.color).Text = rarity.name
+	label("Rarity", 30, 22, rarity.color).Text = rarity.name .. " · +" .. rarity.points .. " ⭐"
 	label("Habitat", 50, 22, Color3.fromRGB(190, 200, 215)).Text = animal.habitat
 	local left = text("TextLabel", "Stock", 1, card, UDim2.fromOffset(112, 28), white)
 	left.Position = UDim2.new(1, -118, 0, 6) left.BackgroundTransparency = 1
@@ -332,10 +369,13 @@ end)
 -- Upgrades and coins bought with Robux, from anywhere.
 local upgradesGui, upgradesList, upgradesTitle, upgradesNote = makeWindow("UpgradesUI", "Note", Color3.fromRGB(255, 225, 120))
 upgradesTitle.Text, upgradesNote.Text = "Upgrades", "\u{E002} Shop"
+local function addIcon(card, emoji)
+	local icon = text("TextLabel", "Icon", 1, card, UDim2.fromOffset(68, 68), white)
+	icon.Position = UDim2.fromOffset(4, 4) icon.BackgroundColor3 = Color3.fromRGB(70, 90, 130) icon.BackgroundTransparency = 0 icon.Text = emoji
+end
 local function offerCard(item, order, effect)
 	local card, _, buy, label = makeCard(upgradesList, nil, item.name, order)
-	local icon = text("TextLabel", "Icon", 1, card, UDim2.fromOffset(68, 68), white)
-	icon.Position = UDim2.fromOffset(4, 4) icon.BackgroundColor3 = Color3.fromRGB(70, 90, 130) icon.BackgroundTransparency = 0 icon.Text = item.icon
+	addIcon(card, item.icon)
 	label("Effect", 36, 24, gray).Text = effect
 	return card, buy
 end
@@ -380,7 +420,26 @@ upgradesButton.Activated:Connect(function() openWindow(if upgradesGui.Enabled th
 
 -- Decoration window: opened from the sign of one of the player's own habitats
 local decorGui, decorList, decorTitle, decorNote = makeWindow("DecorUI", "Spots", Color3.fromRGB(255, 170, 210))
-local decorHabitat, decorChanged
+local decorHabitat
+local decorChanged = {}
+-- the first card makes the habitat bigger, with coins
+local expandCard, _, expandButton, expandLabel = makeCard(decorList, nil, "Bigger habitat", 0)
+addIcon(expandCard, "🔨")
+local expandRoom = expandLabel("Room", 29, 23, white)
+local expandMore = expandLabel("More", 50, 23, Color3.fromRGB(120, 235, 140))
+expandButton.Activated:Connect(function()
+	if decorHabitat then Action:FireServer("expand", decorHabitat:GetAttribute("Expansions"), decorHabitat.Name) end
+end)
+local function showExpand()
+	if not decorHabitat then return end
+	local size = decorHabitat:GetAttribute("Expansions") or 0
+	local price = Config.Expansions[size + 1]
+	expandRoom.Text = "Room for " .. Config.MaxPerHabitat + size * Config.ExpandAnimals .. " animals"
+	expandMore.Text = if price then "Next: +" .. Config.ExpandAnimals .. " animals, +" .. Config.ExpandBerries .. " 🍒" else "Biggest size"
+	expandButton.Text = if price then "💰 " .. commas(price) else "MAX"
+	expandButton.BackgroundColor3 = if price and (player:GetAttribute("Coins") or 0) >= price then active else idle
+end
+player:GetAttributeChangedSignal("Coins"):Connect(showExpand)
 local decorEntries = {}
 for order, decoration in Config.Decorations do
 	local name = decoration.name
@@ -391,7 +450,7 @@ for order, decoration in Config.Decorations do
 	buy.Text = "🎟️ " .. commas(decoration.price)
 	buy.Activated:Connect(function() if decorHabitat then Action:FireServer("decorate", name, decorHabitat.Name) end end)
 	remove.Activated:Connect(function() if decorHabitat then Action:FireServer("undecorate", name, decorHabitat.Name) end end)
-	decorEntries[name] = { placed = placed, remove = remove, buy = buy, price = decoration.price }
+	decorEntries[name] = { placed = placed, remove = remove, buy = buy, price = decoration.price, points = decoration.points }
 end
 local function showDecor()
 	if not decorHabitat then return end
@@ -400,21 +459,25 @@ local function showDecor()
 		counts[name] = (counts[name] or 0) + 1
 		total += 1
 	end
-	decorTitle.Text = decorHabitat.Name .. " decor"
+	decorTitle.Text = decorHabitat.Name
 	decorNote.Text = "Used: " .. total .. "/" .. Config.DecorPerHabitat
 	for name, entry in decorEntries do
 		local count = counts[name] or 0
-		entry.placed.Text = if count > 0 then "Placed: " .. count else ""
+		entry.placed.Text = "+" .. entry.points .. " ⭐" .. (if count > 0 then " · Placed: " .. count else "")
 		entry.remove.Visible = count > 0
 		entry.buy.BackgroundColor3 = if total < Config.DecorPerHabitat and (player:GetAttribute("Tickets") or 0) >= entry.price then active else idle
 	end
 end
 player:GetAttributeChangedSignal("Tickets"):Connect(showDecor)
 local function openDecor(habitat)
-	if decorChanged then decorChanged:Disconnect() end
+	for _, connection in decorChanged do connection:Disconnect() end
 	decorHabitat = habitat
-	decorChanged = habitat:GetAttributeChangedSignal("Decor"):Connect(showDecor)
+	decorChanged = {
+		habitat:GetAttributeChangedSignal("Decor"):Connect(showDecor),
+		habitat:GetAttributeChangedSignal("Expansions"):Connect(showExpand),
+	}
 	showDecor()
+	showExpand()
 	decorList.CanvasPosition = Vector2.zero
 	openWindow(decorGui)
 end
@@ -451,13 +514,15 @@ end)
 -- screens. With a window open, messages move to the bottom to leave its list free.
 local function placeMessages()
 	local size = gui.AbsoluteSize
-	local y = if size.X < 640 then 113 else 40
+	local y = if size.X < 640 then 113 else 74
 	local shopping = false
 	for _, screen in windows do shopping = shopping or screen.Enabled end
 	-- above the island button, or below it on phones held upright, where the egg odds need the space
 	bagButton.Position = UDim2.new(1, -8, 0.5, if size.X < 640 and size.Y > size.X then 30 else -70)
 	toast.AnchorPoint = Vector2.new(0.5, if shopping then 1 else 0)
 	toast.Position = if shopping then UDim2.new(0.5, 0, 1, -14) else UDim2.new(0.5, 0, 0, y)
+	levelUp.AnchorPoint = toast.AnchorPoint -- next to the other messages, over the egg odds for a moment
+	levelUp.Position = if shopping then UDim2.new(0.5, 0, 1, -54) else UDim2.new(0.5, 0, 0, y + 37)
 	odds.Position = UDim2.new(0.5, 0, 0, y + 37)
 	details.Position = UDim2.new(0.5, -2, 0, y + 103)
 end
@@ -465,8 +530,15 @@ gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(placeMessages)
 for _, screen in windows do screen:GetPropertyChangedSignal("Enabled"):Connect(placeMessages) end
 placeMessages()
 
-local token = 0
-Shared:WaitForChild("Notify").OnClientEvent:Connect(function(message)
+local token, levelToken = 0, 0
+Shared:WaitForChild("Notify").OnClientEvent:Connect(function(message, isLevelUp)
+	if isLevelUp then
+		levelToken += 1
+		local mine = levelToken
+		levelUp.Text = message levelUp.Visible = true
+		task.delay(4, function() if levelToken == mine then levelUp.Visible = false end end)
+		return
+	end
 	token += 1
 	local mine = token
 	toast.Text = message toast.Visible = true

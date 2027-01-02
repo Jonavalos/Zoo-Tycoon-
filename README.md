@@ -34,7 +34,7 @@ Reglas:
 ## Mapa de islas
 - La isla central (`Workspace.World`) tiene el spawn, las tiendas y la zona de venta.
 - Cada jugador recibe una isla con 6 hábitats y un puente. El servidor la copia de `ServerStorage.IslandTemplate` al entrar y la quita al salir. Para cambiar todas las islas, edita esa plantilla, sin mover su pivote (el centro del mapa).
-- Hay 23 animales en `Animals` de `Config`, cada uno con rareza y hábitat fijos. Caben 9 por hábitat (`MaxPerHabitat`, igual que los `UnitSlots` de la plantilla); con el hábitat lleno, los nuevos van al inventario.
+- Hay 23 animales en `Animals` de `Config`, cada uno con rareza y hábitat fijos. Caben 9 por hábitat (`MaxPerHabitat`), y hasta 15 con ampliaciones; con el hábitat lleno, los nuevos van al inventario.
 - Cada rareza tiene su tiempo entre bayas (`seconds`) y su valor (`value`) en `Rarities`: cuanto más rara, más rápido y más valor. Cada animal los multiplica con `dropTime` y `value` en `Animals`.
 - Los modelos están en `ReplicatedStorage.Animals` y son provisionales. Para poner uno de Blockbench, sustituye el `Model` por otro con el mismo nombre, el pivote en el suelo y mirando al frente (-Z). La foto de la tienda sale del propio modelo. No hace falta animarlo: el juego mueve el cuerpo entero al caminar. No cambies los nombres: las partidas guardadas los usan.
 - `ServerStorage.World_Backup` es el mapa rectangular anterior. Se puede borrar cuando el nuevo esté aprobado.
@@ -42,7 +42,7 @@ Reglas:
 
 ## Explorer Shop
 - Muestra todos los animales con foto, precio y existencias. Cambia cada 10 minutos (`ShopSeconds`) a la vez en todos los servidores.
-- En `Rarities`: `price` es el precio, `stock` la probabilidad de salir en cada cambio y `most` el máximo de unidades por jugador. Siempre hay al menos un animal Common.
+- En `Rarities`: `price` es el precio, `stock` la probabilidad de salir en cada cambio con nivel de zoo 1 y `most` el máximo de unidades por jugador. Siempre hay al menos un animal Common.
 - Las tres tiendas tienen un vendedor fijo: el modelo `Vendor` dentro de `EggStore`, `ExplorerShop` y `AnimalMarket` en `Workspace.World.Hub`. Solo existe en la experiencia.
 
 ## Hábitats, inventario y venta
@@ -51,8 +51,18 @@ Reglas:
 - El botón "Animals" abre el inventario (`InventorySize`, 50): "Store" guarda un animal y "Place in zoo" lo devuelve a su hábitat. Los guardados no dan bayas ni atraen visitantes.
 - En `AnimalMarket` se venden animales por la mitad de su precio (`AnimalRefund`), primero los guardados. El último animal no se puede vender.
 
+## Nivel de zoo
+- Cierra el ciclo del juego: los animales dan monedas y puntos, los puntos suben el nivel, el nivel trae más visitantes, sus tickets compran decoración, y la decoración da más puntos. Además, cada nivel aumenta la probabilidad de que la Explorer Shop tenga animales mejores que Common.
+- Puntos = suma de `points` de los animales en hábitats (en `Rarities`) y de las decoraciones puestas (en `Decorations`). Los guardados no cuentan, así que el nivel puede bajar.
+- `Levels` en `Config` tiene los 10 niveles: puntos necesarios, visitantes a la vez y `luck`, que multiplica `stock`. No cambia las probabilidades del huevo.
+- El nivel no se guarda: se calcula con lo que hay en la isla. Se ve arriba en la pantalla (al tocarlo, explica de dónde salen los puntos) y en el cartel del puente, para los demás jugadores.
+
+## Ampliar hábitats
+- En el cartel "DECOR / EXPAND" de cada hábitat se amplía con monedas, hasta 3 veces. `Expansions` en `Config` tiene los precios. Cada ampliación da sitio para 2 animales más en ese hábitat (`ExpandAnimals`) y 5 bayas más en la canasta (`ExpandBerries`).
+- `Server/Expand` mueve hacia el mar lo que está al fondo, alarga los lados y añade terreno, siempre a partir de la forma de la plantilla. Quita los árboles de detrás. Cada ampliación mide 5 studs (`ExpandDepth`); en total no pueden pasar de 15, porque chocarían con la isla vecina.
+
 ## Visitantes y decoración
-- Los visitantes llegan en barco, recorren hasta 3 hábitats con animales y pagan tickets en cada uno. Visitantes a la vez = `BaseVisitors` + suma de `appeal` de los animales / `AppealPerVisitor`, hasta `MaxVisitors`. `tickets` en `Rarities` es lo que pagan por ver un animal de esa rareza.
+- Los visitantes llegan en barco, recorren hasta 3 hábitats con animales y pagan tickets en cada uno. El nivel de zoo decide cuántos hay a la vez. `tickets` en `Rarities` es lo que pagan por ver un animal de esa rareza.
 - El servidor (`Server/Visitors`) planea cada paseo y cobra; cada cliente (`Client/Visitors`) dibuja a los visitantes a partir de ese plan.
 - Los tickets compran decoración en el cartel "DECOR" de cada hábitat propio. Caben 8 por hábitat (`DecorPerHabitat`, igual que los `DecorSpots` de la plantilla). Quitar una devuelve la mitad del precio.
 - Los modelos están en `ReplicatedStorage.Decorations`, con las mismas reglas que los animales: mismo nombre, pivote en el suelo y mirando a -Z. Solo existen en la experiencia.
@@ -65,8 +75,8 @@ Reglas:
 - Como las monedas compran huevos al azar, Roblox exige mostrar la probabilidad de cada animal (botón "Details") y los paquetes se ocultan donde está restringido. Hay que declararlo en el cuestionario de madurez del juego. Si cambian cómo sale el animal del huevo, cambien también esa lista.
 
 ## Guardado
-- Cada jugador tiene 3 espacios (`SaveSlots` en `Config`) y elige uno al entrar. Puede cambiar con el botón "Island N". Monedas, tickets, animales, inventario, decoración y bayas recogidas son independientes en cada uno; las existencias de la tienda son comunes a los tres.
-- Los tres se guardan juntos en la clave `User_<id>` (versión 6). Las partidas anteriores se convierten solas: los animales de las primeras versiones pasan a ser otros de su misma rareza, y cada "Aggy" pasa a ser un Alligator. Si cambian el nombre de un animal, añadan el anterior a `RenamedAnimals` en `Config` para que nadie lo pierda. Una versión antigua del juego no entiende este formato: no la usen con el mismo `DataStoreName`.
+- Cada jugador tiene 3 espacios (`SaveSlots` en `Config`) y elige uno al entrar. Puede cambiar con el botón "Island N". Monedas, tickets, animales, inventario, decoración, ampliaciones y bayas recogidas son independientes en cada uno; las existencias de la tienda son comunes a los tres.
+- Los tres se guardan juntos en la clave `User_<id>` (versión 7). Las partidas anteriores se convierten solas: los animales de las primeras versiones pasan a ser otros de su misma rareza, y cada "Aggy" pasa a ser un Alligator. Si cambian el nombre de un animal, añadan el anterior a `RenamedAnimals` en `Config` para que nadie lo pierda. Una versión antigua del juego no entiende este formato: no la usen con el mismo `DataStoreName`.
 
 ## Configuración de la experiencia
 - Game Settings > Security > Enable Studio Access to API Services
@@ -82,6 +92,9 @@ Reglas:
 - [x] 22 animales nuevos y Explorer Shop rotativa, probados en Studio con 3 jugadores simulados. Falta ajustar el ritmo jugando.
 - [x] Islas más grandes, visitantes, tickets y decoración, probados en Studio con 3 jugadores simulados. Falta ajustar precios jugando.
 - [x] Hábitats cerrados, animales que pasean, inventario y venta de animales, probados en Studio con 3 jugadores simulados
+- [x] Nivel de zoo, probado en Studio con un jugador. Ritmo simulado: nivel 5 a los 20 minutos y nivel 10 a las 6 horas. Falta ajustarlo jugando.
+- [x] Ampliar hábitats con monedas, probado en Studio con un jugador. En la simulación, la última ampliación llega hacia las 9 horas; después vuelven a sobrar monedas.
+- [ ] Guía para jugadores nuevos
 - [ ] Mejoras con Robux: programadas y probadas en Studio sin pases reales. Falta crear los pases y productos, y probar una compra.
 - [ ] Modelos definitivos de los animales en Blockbench
 - [ ] Visuales: 6 niveles de rareza con materiales, accesorios y partículas
