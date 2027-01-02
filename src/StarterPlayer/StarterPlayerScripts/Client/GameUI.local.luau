@@ -43,6 +43,7 @@ local bagButton = edge("TextButton", "Bag", right, UDim2.new(1, -8, 0.5, -70), 4
 bagButton.Text = "🎒 Animals"
 local upgradesButton = edge("TextButton", "Upgrades", Vector2.new(1, 0), UDim2.new(1, -8, 0, 6), 28, Color3.fromRGB(255, 225, 120), 110)
 upgradesButton.Text = "⚡ Upgrades"
+local giftsButton = edge("TextButton", "Gifts", Vector2.new(1, 0), UDim2.new(1, -8, 0, 37), 28, Color3.fromRGB(255, 170, 210), 110)
 -- what can be bought with Robux, or tested in Studio
 local function onSale(items)
 	local list = {}
@@ -135,7 +136,7 @@ end
 
 local function showSlot()
 	local slot = player:GetAttribute("Slot")
-	for _, item in { coins, tickets, carry, units, restock, levelButton, islandButton, bagButton } do item.Visible = slot ~= nil end
+	for _, item in { coins, tickets, carry, units, restock, levelButton, giftsButton, islandButton, bagButton } do item.Visible = slot ~= nil end
 	upgradesButton.Visible = slot ~= nil and (#passes > 0 or #packs > 0 and player:GetAttribute("CoinPacks") == true)
 	islandButton.Text = "🏝️ Island " .. tostring(slot)
 	if slot then menu.Visible = false refresh() end
@@ -418,6 +419,75 @@ end
 player:GetAttributeChangedSignal("CoinPacks"):Connect(showSlot)
 upgradesButton.Activated:Connect(function() openWindow(if upgradesGui.Enabled then nil else upgradesGui) end)
 
+-- Daily gifts, and what the island earned while nobody played it
+local green = Color3.fromRGB(120, 235, 140)
+local giftsGui, giftsList, giftsTitle, giftsNote = makeWindow("GiftsUI", "Note", Color3.fromRGB(255, 170, 210))
+giftsTitle.Text = "Daily gifts"
+local awayCard, _, awayButton, awayLabel = makeCard(giftsList, nil, "While you were away", 0)
+addIcon(awayCard, "🌙")
+awayButton.Visible = false
+local awayText = awayLabel("Earned", 36, 30, green)
+for _, item in { awayCard.ItemName, awayText } do item.Size = UDim2.new(1, -84, 0, item.Size.Y.Offset) end
+local giftCards = {}
+for day, gift in Config.Gifts do
+	local card, _, claim, label = makeCard(giftsList, nil, "Day " .. day, day)
+	addIcon(card, if gift.coins then "💰" elseif gift.tickets then "🎟️" else "🐾")
+	claim.Activated:Connect(function()
+		if day == player:GetAttribute("GiftDay") then Action:FireServer("claimGift") end
+	end)
+	giftCards[day] = { card = card, claim = claim, effect = label("Effect", 36, 26, white) }
+end
+local function giftWait() return math.max(0, math.ceil((player:GetAttribute("GiftAt") or math.huge) - workspace:GetServerTimeNow())) end
+local function showGifts()
+	local today, level = player:GetAttribute("GiftDay") or 1, player:GetAttribute("Level") or 1
+	local seconds = giftWait()
+	local ready = seconds == 0
+	local clock = if seconds >= 3600 then math.floor(seconds / 3600) .. "h " .. math.floor(seconds % 3600 / 60) .. "m"
+		elseif seconds < math.huge then string.format("%d:%02d", seconds // 60, seconds % 60) else ""
+	giftsButton.Text = if ready then "🎁 Gift ready!" else "🎁 Gifts"
+	giftsButton.BackgroundColor3 = if ready then Color3.fromRGB(190, 50, 110) else Color3.fromRGB(30, 40, 55)
+	giftsButton.TextColor3 = if ready then white else Color3.fromRGB(255, 170, 210)
+	giftsNote.Text = if ready then "Ready!" else "Next: " .. clock
+	for day, entry in giftCards do
+		local gift, step = Config.Gifts[day], Config.Levels[level]
+		entry.effect.Text = if gift.coins then "+" .. commas(gift.coins * step.gift) .. " coins"
+			elseif gift.tickets then "+" .. commas(gift.tickets * level) .. " tickets"
+			else "A " .. Config.Rarities[step.giftRarity].name .. " animal"
+		entry.effect.TextColor3 = if gift.animal then Config.Rarities[step.giftRarity].color else white
+		entry.claim.Text = if day < today then "Claimed" elseif day > today then "Locked" elseif ready then "Claim" else clock
+		entry.claim.BackgroundColor3 = if day == today and ready then active else idle
+		entry.card.BackgroundTransparency = if day < today then 0.5 else 0
+	end
+end
+local function openGifts()
+	local away = player:GetAttribute("Away")
+	awayCard.Visible = away ~= nil
+	if away then
+		local earned = HttpService:JSONDecode(away)
+		awayText.Text = "+" .. commas(earned[1]) .. " coins, +" .. commas(earned[2]) .. " tickets"
+	end
+	showGifts()
+	openWindow(giftsGui)
+	giftsList.CanvasPosition = Vector2.new(0, if away then 0 else ((player:GetAttribute("GiftDay") or 1) - 1) * 81)
+end
+giftsButton.Activated:Connect(function() if giftsGui.Enabled then openWindow(nil) else openGifts() end end)
+for _, name in { "GiftDay", "GiftAt", "Level" } do player:GetAttributeChangedSignal(name):Connect(showGifts) end
+-- It opens by itself when there is news, but never in the middle of the guide for new players.
+local shownGifts = false
+local function greet()
+	if not player:GetAttribute("Slot") or player:GetAttribute("Guide") then return end
+	if player:GetAttribute("Away") or giftWait() == 0 and not shownGifts then openGifts() end
+	shownGifts = true
+end
+player:GetAttributeChangedSignal("Slot"):Connect(greet)
+greet()
+task.spawn(function()
+	while true do
+		showGifts()
+		task.wait(1)
+	end
+end)
+
 -- Decoration window: opened from the sign of one of the player's own habitats
 local decorGui, decorList, decorTitle, decorNote = makeWindow("DecorUI", "Spots", Color3.fromRGB(255, 170, 210))
 local decorHabitat
@@ -518,7 +588,9 @@ local function placeMessages()
 	local shopping = false
 	for _, screen in windows do shopping = shopping or screen.Enabled end
 	-- above the island button, or below it on phones held upright, where the egg odds need the space
-	bagButton.Position = UDim2.new(1, -8, 0.5, if size.X < 640 and size.Y > size.X then 30 else -70)
+	local low = if size.Y < 330 then 18 else 0 -- small phones held sideways: leave room for the top buttons
+	bagButton.Position = UDim2.new(1, -8, 0.5, if size.X < 640 and size.Y > size.X then 30 else low - 70)
+	islandButton.Position = UDim2.new(1, -8, 0.5, low - 20)
 	toast.AnchorPoint = Vector2.new(0.5, if shopping then 1 else 0)
 	toast.Position = if shopping then UDim2.new(0.5, 0, 1, -14) else UDim2.new(0.5, 0, 0, y)
 	levelUp.AnchorPoint = toast.AnchorPoint -- next to the other messages, over the egg odds for a moment

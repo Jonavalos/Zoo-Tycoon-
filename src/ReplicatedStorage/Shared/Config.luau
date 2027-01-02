@@ -75,18 +75,36 @@ return {
 	-- saved: it is worked out from what the island has, so these numbers can change at any time.
 	-- points: needed for the level | visitors: at the same time
 	-- luck: multiplies the chance of every rarity above Common to be in the shop (not in the egg)
+	-- gift: multiplies the coins of the daily gifts | giftRarity: of the animal given as a gift
 	Levels = {
-		{ points = 0, visitors = 3, luck = 1 },
-		{ points = 6, visitors = 5, luck = 1.25 },
-		{ points = 20, visitors = 7, luck = 1.5 },
-		{ points = 45, visitors = 9, luck = 1.75 },
-		{ points = 90, visitors = 11, luck = 2 },
-		{ points = 160, visitors = 13, luck = 2.25 },
-		{ points = 270, visitors = 15, luck = 2.5 },
-		{ points = 420, visitors = 17, luck = 2.75 },
-		{ points = 620, visitors = 19, luck = 3 },
-		{ points = 900, visitors = 21, luck = 3.25 },
+		{ points = 0, visitors = 3, luck = 1, gift = 1, giftRarity = 3 },
+		{ points = 6, visitors = 5, luck = 1.25, gift = 2, giftRarity = 3 },
+		{ points = 20, visitors = 7, luck = 1.5, gift = 4, giftRarity = 3 },
+		{ points = 45, visitors = 9, luck = 1.75, gift = 8, giftRarity = 3 },
+		{ points = 90, visitors = 11, luck = 2, gift = 15, giftRarity = 4 },
+		{ points = 160, visitors = 13, luck = 2.25, gift = 30, giftRarity = 4 },
+		{ points = 270, visitors = 15, luck = 2.5, gift = 60, giftRarity = 4 },
+		{ points = 420, visitors = 17, luck = 2.75, gift = 100, giftRarity = 5 },
+		{ points = 620, visitors = 19, luck = 3, gift = 150, giftRarity = 5 },
+		{ points = 900, visitors = 21, luck = 3.25, gift = 200, giftRarity = 5 },
 	},
+	-- Daily gifts, in order; after the last one they start again. Missing a day loses nothing.
+	-- coins: multiplied by the gift of the zoo level | tickets: multiplied by the zoo level
+	Gifts = {
+		{ coins = 100 },
+		{ tickets = 15 },
+		{ coins = 200 },
+		{ tickets = 30 },
+		{ coins = 400 },
+		{ tickets = 60 },
+		{ animal = true },
+	},
+	GiftHours = 20,        -- between two gifts: less than a day, so the hour can change a bit
+	-- While nobody plays an island, each hour it earns these baskets of berries and visits
+	AwayBaskets = 2,
+	AwayVisits = 1,        -- for every visitor of the zoo level
+	AwayHours = 8,         -- the most that counts
+	AwayMinutes = 10,      -- the least
 	VisitStops = 3,        -- habitats seen in one visit
 	VisitSeconds = 5,      -- time looking at each habitat
 	VisitorSpeed = 9,

@@ -14,7 +14,7 @@ local CoinPacks = require(script.Parent.CoinPacks)
 local Notify = RS.Shared.Notify
 -- what the client can ask for: "menu", "select" with a save slot, "buy", "sell",
 -- "store" or "place" with an animal, or "decorate" / "undecorate" with a decoration and a habitat,
--- "skipGuide", "expand" with the size a habitat has now and the habitat,
+-- "claimGift", "skipGuide", "expand" with the size a habitat has now and the habitat,
 -- "buyCoins" with the key of a coin pack, or "testPass" with the key of a pass (only works in Studio)
 local Action = Instance.new("RemoteEvent") Action.Name = "Action" Action.Parent = RS.Shared
 -- tells the client what each save slot holds, which opens the island menu
@@ -54,6 +54,13 @@ local function unitNames(s)
 	local names = {}
 	for i, unit in s.units do names[i] = unit.name end
 	return names
+end
+
+-- How many berries the player can carry, and how many more than usual fit
+local function basket(player, s)
+	local more = 0
+	for _, size in s.sizes do more += size * Config.ExpandBerries end
+	return more + (if Passes.has(player, "Bag") then Config.BigCarryLimit else Config.CarryLimit), more
 end
 
 local sendShop -- a new level changes the shop
@@ -124,6 +131,38 @@ local function skipGuide(player)
 	if not profile or not sessions[player] then return end
 	profile.guide = guideDone()
 	player:SetAttribute("Guide", nil)
+end
+
+-- Daily gifts belong to the player, not to an island: count says how many were claimed.
+local function publishGifts(player)
+	local daily = profiles[player].daily
+	player:SetAttribute("GiftDay", daily.count % #Config.Gifts + 1)
+	player:SetAttribute("GiftAt", daily.last + Config.GiftHours * 3600)
+end
+
+-- Pays what the island earned since it was last played. Needs its level.
+local function payAway(player, seen)
+	local s = sessions[player]
+	local seconds = math.min(os.time() - (seen or os.time()), Config.AwayHours * 3600)
+	player:SetAttribute("Away", nil)
+	if seconds < Config.AwayMinutes * 60 or #s.units == 0 then return end
+	local berries, value, tickets = 0, 0, 0 -- berries and their value, each second
+	for _, unit in s.units do
+		local rate = 1 / Rules.dropSeconds(unit.name)
+		berries += rate
+		value += rate * Rules.berryValue(unit.name)
+		tickets += Rules.tickets(unit.name)
+	end
+	local hours = seconds / 3600
+	local collected = math.min(berries * seconds, hours * Config.AwayBaskets * basket(player, s))
+	local stops = math.min(Config.VisitStops, #s.units)
+	local coins = math.floor(collected * value / berries) * (if Passes.has(player, "Coins") then 2 else 1)
+	local paid = math.floor(hours * Config.AwayVisits * Config.Levels[s.level].visitors * stops * tickets / #s.units)
+		* (if Passes.has(player, "Tickets") then 2 else 1)
+	s.coins += coins
+	s.tickets += paid
+	player:SetAttribute("Away", HttpService:JSONEncode({ coins, paid }))
+	publish(player)
 end
 
 -- Animal models live in ReplicatedStorage.Animals and can be replaced there without code changes:
@@ -248,6 +287,7 @@ local function snapshot(s)
 		coins = s.coins, units = unitNames(s),
 		carryCount = s.carryCount, carryValue = s.carryValue,
 		tickets = s.tickets, decor = s.decor, stored = table.clone(s.stored), sizes = s.sizes,
+		seen = os.time(), -- what it earns alone starts to count here
 	}
 end
 
@@ -260,7 +300,7 @@ local function allSlots(profile)
 end
 
 local function saveData(profile)
-	return { version = 7, last = profile.last, slots = allSlots(profile), shop = profile.shop, receipts = profile.receipts, guide = profile.guide }
+	return { version = 7, last = profile.last, slots = allSlots(profile), shop = profile.shop, receipts = profile.receipts, guide = profile.guide, daily = profile.daily }
 end
 
 local function autosave(player, profile)
@@ -352,8 +392,10 @@ local function selectSlot(player, slot)
 	profile.session, profile.last = s, slot
 	sessions[player] = s
 	publishAnimals(player)
-	player:SetAttribute("Slot", slot)
+	payAway(player, data.seen)
+	publishGifts(player)
 	guide(player)
+	player:SetAttribute("Slot", slot)
 	Notify:FireClient(player, if profile.save.status ~= "ready" then saveOffMessage(profile.save.status)
 		elseif previous then "Now playing Island " .. slot
 		else "Island " .. slot .. " is ready: cross the bridge with your name")
@@ -375,6 +417,7 @@ local function startSession(player)
 		carryCount = data.carryCount, carryValue = data.carryValue,
 	} else nil }
 	profiles[player] = { save = saveSession, slots = slots, last = data.last or 1, shop = data.shop or {}, receipts = data.receipts or {}, nextSwitch = 0,
+		daily = data.daily or { count = 0, last = 0 },
 		guide = data.guide or (if next(slots) then guideDone() else {}) } -- not for those who played before it existed
 	sendShop(player)
 	sendMenu(player)
@@ -455,6 +498,32 @@ local function receive(player, s, name, text)
 	Notify:FireClient(player, text)
 	publishAnimals(player)
 	guide(player, "Buy")
+end
+
+local function claimGift(player)
+	local profile, s = profiles[player], sessions[player]
+	if not profile or not s then return end
+	local daily = profile.daily
+	if os.time() < daily.last + Config.GiftHours * 3600 then return end
+	local gift, level = Config.Gifts[daily.count % #Config.Gifts + 1], Config.Levels[s.level]
+	if gift.animal and #s.stored >= inventorySize(player) then
+		Notify:FireClient(player, "Your inventory is full: make room for your gift")
+		return
+	end
+	daily.count += 1
+	daily.last = os.time()
+	publishGifts(player)
+	if gift.animal then
+		local names = Rules.ofRarity(level.giftRarity)
+		local name = names[rng:NextInteger(1, #names)]
+		receive(player, s, name, "Your gift: " .. name .. " (" .. Config.Rarities[level.giftRarity].name .. ")!")
+		return
+	end
+	local coins, tickets = (gift.coins or 0) * level.gift, (gift.tickets or 0) * s.level
+	s.coins += coins
+	s.tickets += tickets
+	Notify:FireClient(player, "Your gift: +" .. (if gift.coins then coins .. " coins!" else tickets .. " tickets!"))
+	publish(player)
 end
 
 local function buyAnimal(player, name)
@@ -545,12 +614,6 @@ local function expandHabitat(player, size, habitat)
 	publish(player)
 end
 
--- Berries added to the basket, and to those that fit on the ground
-local function moreBerries(s)
-	local times = 0
-	for _, size in s.sizes do times += size end
-	return times * Config.ExpandBerries
-end
 
 local function decorate(player, name, habitat)
 	local s, placed = decorating(player, name, habitat)
@@ -613,6 +676,7 @@ Action.OnServerEvent:Connect(function(player, action, value, habitat)
 	elseif action == "decorate" then decorate(player, value, habitat)
 	elseif action == "undecorate" then undecorate(player, value, habitat)
 	elseif action == "expand" then expandHabitat(player, value, habitat)
+	elseif action == "claimGift" then claimGift(player)
 	elseif action == "skipGuide" then skipGuide(player)
 	elseif action == "buyCoins" then buyCoins(player, value)
 	elseif action == "testPass" then Passes.test(player, value) end
@@ -664,7 +728,7 @@ local lastSave, lastPeriod = os.clock(), shopPeriod()
 while true do
 	task.wait(0.15)
 	for player, s in sessions do
-		local more = moreBerries(s)
+		local limit, more = basket(player, s)
 		for _, unit in s.units do
 			if os.clock() >= unit.nextDrop then
 				unit.nextDrop += Rules.dropSeconds(unit.name)
@@ -687,7 +751,6 @@ while true do
 			if humanoid.WalkSpeed ~= speed then humanoid.WalkSpeed = speed end
 		end
 		local changed = false
-		local limit = more + (if Passes.has(player, "Bag") then Config.BigCarryLimit else Config.CarryLimit)
 		player:SetAttribute("CarryLimit", limit)
 		local autoCollect = Passes.has(player, "Collect")
 		for _, d in drops:GetChildren() do

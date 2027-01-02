@@ -73,6 +73,12 @@ Reglas:
 - `Client/Guide` dibuja la barra, la línea y la flecha. El camino por el puente y los portones usa las medidas de `IslandTemplate`: si cambian el puente o el sendero, revisen `HUB`, `PLAZA` y `FENCE` en ese script.
 - Para volver a verla en Studio, cambien `DataStoreName` por un nombre de pruebas nuevo y después devuélvanlo.
 
+## Motivos para volver
+- **Regalos diarios:** siete premios en orden (`Gifts` en `Config`) y luego vuelven a empezar. El séptimo es un animal. Las monedas y la rareza del animal dependen de `gift` y `giftRarity` del nivel de zoo; los tickets se multiplican por el nivel.
+- Hay que esperar `GiftHours` (20 horas) entre regalos. Faltar un día no quita nada. Se guardan por jugador (`daily`), no por isla: se cobra uno solo y va a la isla que se está jugando.
+- **Ganancias en ausencia:** cada isla guarda cuándo se jugó por última vez (`seen`). Al volver a ella gana lo de ese tiempo, desde `AwayMinutes` y hasta `AwayHours`. El límite por hora es `AwayBaskets` canastas de bayas y `AwayVisits` recorridos por visitante. También cuenta para las otras islas del jugador mientras juega en una.
+- La ventana se abre sola al entrar si hay un regalo o ganancias, pero no durante la guía para jugadores nuevos.
+
 ## Mejoras con Robux
 - Se compran desde el botón "Upgrades". Seis son pases de juego, para siempre: caminar 50% más rápido, el doble de monedas por las bayas, el doble de tickets de los visitantes, recolección automática, 300 bayas a la vez y 150 animales guardados. Los paquetes de monedas son productos que se pueden comprar varias veces. Vender animales y quitar decoración no se duplica, porque entonces comprar y devolver saldría gratis.
 - **Falta crearlos** en Creator Hub > Monetization (Passes y Developer Products), donde también se pone el precio, y copiar cada ID en `Passes` y `CoinPacks` de `Config`. Mientras el `id` sea 0, los jugadores no ven la mejora y en Studio su botón la activa para probarla.
@@ -101,6 +107,7 @@ Reglas:
 - [x] Nivel de zoo, probado en Studio con un jugador. Ritmo simulado: nivel 5 a los 20 minutos y nivel 10 a las 6 horas. Falta ajustarlo jugando.
 - [x] Ampliar hábitats con monedas, probado en Studio con un jugador. En la simulación, la última ampliación llega hacia las 9 horas; después vuelven a sobrar monedas.
 - [x] Guía para jugadores nuevos, probada en Studio con un jugador: dura unos 3 minutos
+- [x] Regalos diarios y ganancias en ausencia, probados en Studio con un jugador adelantando el reloj. Falta ajustar las cantidades jugando.
 - [ ] Mejoras con Robux: programadas y probadas en Studio sin pases reales. Falta crear los pases y productos, y probar una compra.
 - [ ] Modelos definitivos de los animales en Blockbench
 - [ ] Visuales: 6 niveles de rareza con materiales, accesorios y partículas
