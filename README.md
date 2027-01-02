@@ -67,6 +67,12 @@ Reglas:
 - Los tickets compran decoración en el cartel "DECOR" de cada hábitat propio. Caben 8 por hábitat (`DecorPerHabitat`, igual que los `DecorSpots` de la plantilla). Quitar una devuelve la mitad del precio.
 - Los modelos están en `ReplicatedStorage.Decorations`, con las mismas reglas que los animales: mismo nombre, pivote en el suelo y mirando a -Z. Solo existen en la experiencia.
 
+## Guía para jugadores nuevos
+- Cinco pasos: recoger bayas, venderlas, comprar un animal, esperar tickets y poner una decoración. Los textos y el premio están en `Guide` y `GuideReward` de `Config`.
+- El servidor marca los pasos y los guarda por jugador (`guide`), no por isla. No sale a quien ya tenía una partida. "Skip" la termina sin premio.
+- `Client/Guide` dibuja la barra, la línea y la flecha. El camino por el puente y los portones usa las medidas de `IslandTemplate`: si cambian el puente o el sendero, revisen `HUB`, `PLAZA` y `FENCE` en ese script.
+- Para volver a verla en Studio, cambien `DataStoreName` por un nombre de pruebas nuevo y después devuélvanlo.
+
 ## Mejoras con Robux
 - Se compran desde el botón "Upgrades". Seis son pases de juego, para siempre: caminar 50% más rápido, el doble de monedas por las bayas, el doble de tickets de los visitantes, recolección automática, 300 bayas a la vez y 150 animales guardados. Los paquetes de monedas son productos que se pueden comprar varias veces. Vender animales y quitar decoración no se duplica, porque entonces comprar y devolver saldría gratis.
 - **Falta crearlos** en Creator Hub > Monetization (Passes y Developer Products), donde también se pone el precio, y copiar cada ID en `Passes` y `CoinPacks` de `Config`. Mientras el `id` sea 0, los jugadores no ven la mejora y en Studio su botón la activa para probarla.
@@ -94,7 +100,7 @@ Reglas:
 - [x] Hábitats cerrados, animales que pasean, inventario y venta de animales, probados en Studio con 3 jugadores simulados
 - [x] Nivel de zoo, probado en Studio con un jugador. Ritmo simulado: nivel 5 a los 20 minutos y nivel 10 a las 6 horas. Falta ajustarlo jugando.
 - [x] Ampliar hábitats con monedas, probado en Studio con un jugador. En la simulación, la última ampliación llega hacia las 9 horas; después vuelven a sobrar monedas.
-- [ ] Guía para jugadores nuevos
+- [x] Guía para jugadores nuevos, probada en Studio con un jugador: dura unos 3 minutos
 - [ ] Mejoras con Robux: programadas y probadas en Studio sin pases reales. Falta crear los pases y productos, y probar una compra.
 - [ ] Modelos definitivos de los animales en Blockbench
 - [ ] Visuales: 6 niveles de rareza con materiales, accesorios y partículas

@@ -15,6 +15,16 @@ return {
 	AnimalRefund = 0.5,    -- part of the shop price paid when selling an animal
 	StartCoins = 100,
 	StarterAnimal = "Alligator",
+	-- Guide for new players, in order. key: what the server marks as done | text: what the player reads
+	Guide = {
+		{ key = "Collect", text = "Collect berries on your island" },
+		{ key = "Sell", text = "Sell the berries in the yellow ring" },
+		{ key = "Buy", text = "Buy an animal in the Explorer Shop" },
+		{ key = "Tickets", text = "Collect more while visitors pay tickets" },
+		{ key = "Decorate", text = "Buy a decoration at a habitat sign" },
+	},
+	GuideBerries = 5,      -- berries to collect in the first step
+	GuideReward = 150,     -- coins for finishing it
 	EggPrice = 700,
 	MaxDropsPerPlot = 120,
 	CarryLimit = 100,

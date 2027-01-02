@@ -14,7 +14,7 @@ local CoinPacks = require(script.Parent.CoinPacks)
 local Notify = RS.Shared.Notify
 -- what the client can ask for: "menu", "select" with a save slot, "buy", "sell",
 -- "store" or "place" with an animal, or "decorate" / "undecorate" with a decoration and a habitat,
--- "expand" with the size a habitat has now and the habitat,
+-- "skipGuide", "expand" with the size a habitat has now and the habitat,
 -- "buyCoins" with the key of a coin pack, or "testPass" with the key of a pass (only works in Studio)
 local Action = Instance.new("RemoteEvent") Action.Name = "Action" Action.Parent = RS.Shared
 -- tells the client what each save slot holds, which opens the island menu
@@ -90,6 +90,40 @@ local function publishAnimals(player)
 	player:SetAttribute("Animals", HttpService:JSONEncode(owned))
 	updateLevel(player)
 	publish(player)
+end
+
+-- Guide for new players: the steps already done are saved for the player, not for each island.
+-- A step can be done before its turn, and then it is not asked for again.
+local function guideStep(profile)
+	for _, step in Config.Guide do
+		if not profile.guide[step.key] then return step.key end
+	end
+end
+
+local function guideDone()
+	local done = {}
+	for _, step in Config.Guide do done[step.key] = true end
+	return done
+end
+
+local function guide(player, ...)
+	local profile, s = profiles[player], sessions[player]
+	if not profile or not s or not guideStep(profile) then return end
+	for _, key in { ... } do profile.guide[key] = true end
+	local step = guideStep(profile)
+	player:SetAttribute("Guide", step)
+	if not step then
+		s.coins += Config.GuideReward
+		Notify:FireClient(player, "Guide complete: +" .. Config.GuideReward .. " coins!")
+		publish(player)
+	end
+end
+
+local function skipGuide(player)
+	local profile = profiles[player]
+	if not profile or not sessions[player] then return end
+	profile.guide = guideDone()
+	player:SetAttribute("Guide", nil)
 end
 
 -- Animal models live in ReplicatedStorage.Animals and can be replaced there without code changes:
@@ -226,7 +260,7 @@ local function allSlots(profile)
 end
 
 local function saveData(profile)
-	return { version = 7, last = profile.last, slots = allSlots(profile), shop = profile.shop, receipts = profile.receipts }
+	return { version = 7, last = profile.last, slots = allSlots(profile), shop = profile.shop, receipts = profile.receipts, guide = profile.guide }
 end
 
 local function autosave(player, profile)
@@ -319,6 +353,7 @@ local function selectSlot(player, slot)
 	sessions[player] = s
 	publishAnimals(player)
 	player:SetAttribute("Slot", slot)
+	guide(player)
 	Notify:FireClient(player, if profile.save.status ~= "ready" then saveOffMessage(profile.save.status)
 		elseif previous then "Now playing Island " .. slot
 		else "Island " .. slot .. " is ready: cross the bridge with your name")
@@ -339,7 +374,8 @@ local function startSession(player)
 		coins = data.coins, units = data.units,
 		carryCount = data.carryCount, carryValue = data.carryValue,
 	} else nil }
-	profiles[player] = { save = saveSession, slots = slots, last = data.last or 1, shop = data.shop or {}, receipts = data.receipts or {}, nextSwitch = 0 }
+	profiles[player] = { save = saveSession, slots = slots, last = data.last or 1, shop = data.shop or {}, receipts = data.receipts or {}, nextSwitch = 0,
+		guide = data.guide or (if next(slots) then guideDone() else {}) } -- not for those who played before it existed
 	sendShop(player)
 	sendMenu(player)
 end
@@ -418,6 +454,7 @@ local function receive(player, s, name, text)
 	if not addAnimal(s, name) then text ..= " It is in your inventory: the " .. Rules.animals[name].habitat .. " is full" end
 	Notify:FireClient(player, text)
 	publishAnimals(player)
+	guide(player, "Buy")
 end
 
 local function buyAnimal(player, name)
@@ -533,6 +570,7 @@ local function decorate(player, name, habitat)
 		Notify:FireClient(player, name .. " placed in your " .. habitat)
 		updateLevel(player)
 		publish(player)
+		guide(player, "Tickets", "Decorate")
 	end
 end
 
@@ -575,6 +613,7 @@ Action.OnServerEvent:Connect(function(player, action, value, habitat)
 	elseif action == "decorate" then decorate(player, value, habitat)
 	elseif action == "undecorate" then undecorate(player, value, habitat)
 	elseif action == "expand" then expandHabitat(player, value, habitat)
+	elseif action == "skipGuide" then skipGuide(player)
 	elseif action == "buyCoins" then buyCoins(player, value)
 	elseif action == "testPass" then Passes.test(player, value) end
 end)
@@ -637,6 +676,7 @@ while true do
 		if visited then
 			s.tickets += if Passes.has(player, "Tickets") then earned * 2 else earned
 			publish(player)
+			if s.tickets >= Config.Decorations[1].price then guide(player, "Tickets") end
 		end
 		local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
 		local humanoid = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
@@ -661,6 +701,7 @@ while true do
 				changed = true
 			end
 		end
+		if changed and s.carryCount >= Config.GuideBerries then guide(player, "Collect") end
 		if here and s.carryCount > 0 and flat(sellPos, here) <= Config.SellRadius then
 			-- only berries count double: refunds would make buying and selling free
 			local double = Passes.has(player, "Coins")
@@ -668,6 +709,7 @@ while true do
 			s.coins += earnings
 			Notify:FireClient(player, "Sold " .. s.carryCount .. " berries for " .. earnings .. " coins" .. (if double then " (x2)" else ""))
 			s.carryCount, s.carryValue = 0, 0
+			guide(player, "Collect", "Sell")
 			changed = true
 		end
 		if changed then publish(player) end
